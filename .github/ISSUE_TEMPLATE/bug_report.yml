@@ -1,0 +1,28 @@
+name: Bug report
+description: Something gave a wrong number, crashed or looked wrong
+labels: [bug]
+body:
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened?
+      description: What did you do, what did you expect, and what did you get?
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: Mantis Pre-Check version
+      placeholder: "1.0.0 (Windows Settings > Apps > Installed apps)"
+    validations:
+      required: true
+  - type: textarea
+    id: settings
+    attributes:
+      label: Settings
+      description: Model type (solid or surface), bead width and height, layer time, material.
+  - type: textarea
+    id: files
+    attributes:
+      label: Model or screenshot
+      description: Drag in a screenshot, and the STEP/STL file if you can share it (zip it first).
