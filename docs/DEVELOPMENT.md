@@ -1,0 +1,87 @@
+# Development
+
+## Build and test
+
+Needs Rust 1.95 or newer ([rustup.rs](https://rustup.rs)).
+
+```
+cargo run --release -p mantis-app                    # desktop app
+cargo test --release -p mantis-core                  # backend tests
+cargo clippy --release --workspace                   # lints
+cargo run --release -p mantis-core --bin mantis -- part.step --sheet sheet.xlsx   # command-line check
+```
+
+On Linux the app needs the usual X11/Wayland and OpenGL libraries (Mesa).
+
+## Code map
+
+`crates/mantis-core` (no GUI):
+
+| File | Purpose |
+|---|---|
+| `mesh.rs` | Triangle mesh, STL read/write, `Mesh::load` by file extension |
+| `step.rs` | STEP import (truck CAD kernel), tessellation |
+| `slicer.rs` | Plane cut, loop joining, perimeter, holes, winding |
+| `toolpath.rs` | Solid/surface bead placement, offset, loop order, travel moves |
+| `speeds.rs` | Settings, one print speed from the smallest layer, warnings |
+| `extruder.rs` | Calibration data, weighted line fit, print results |
+| `materials.rs` | Material library: one CSV per material, PPGF built in (`data/PPGF.csv`) |
+
+`crates/mantis-app` (egui desktop app):
+
+| File | Purpose |
+|---|---|
+| `main.rs` | Window setup, command-line options |
+| `app.rs` | Panels, material handling, calibration and new-material windows |
+| `viewer.rs` | 3D view (orthographic, painter-based) |
+| `worker.rs` | Background thread for loading and slicing |
+| `persist.rs` | Settings file and default folders |
+| `theme.rs` | Colours and widget styling |
+| `build.rs` | Embeds icon and version details in the Windows .exe |
+
+## Screenshots for the docs
+
+The app can save a screenshot and exit, which is how `docs/images` is made:
+
+```
+mantis-precheck --demo --material PPGF --screenshot docs/images/main.png
+```
+
+On a headless Linux box, wrap it in `xvfb-run -a -s "-screen 0 1600x1000x24"`.
+
+## Making a release
+
+1. Update the version in `crates/mantis-app/Cargo.toml` and `crates/mantis-core/Cargo.toml`, and add a section to `CHANGELOG.md`.
+   If you changed `docs/USER_GUIDE.md` or the screenshots, rebuild the HTML guide that ships with the installer:
+   `pip install markdown` then `python scripts/make_user_guide_html.py`.
+2. Commit, then tag and push:
+   ```
+   git tag v1.0.1
+   git push origin main --tags
+   ```
+3. The **Release** workflow builds the app on Windows, makes the installer with NSIS, and creates a draft GitHub release with `Mantis-PreCheck-Setup-<version>.exe` and the portable `mantis-precheck.exe` attached. Check it and click *Publish*.
+
+### Building the installer by hand on Windows
+
+Install [NSIS](https://nsis.sourceforge.io) (or `winget install NSIS.NSIS`), then in PowerShell:
+
+```
+scripts\build-installer.ps1
+```
+
+The installer is written to `dist\`.
+
+### Building on Linux for Windows
+
+`scripts/build-windows-from-linux.sh` cross-compiles with MinGW and runs `makensis`. Needs `mingw-w64`, `nsis` and the Rust target `x86_64-pc-windows-gnu`.
+
+## GitHub repository settings
+
+Settings that can't be stored in the code, set once on GitHub:
+
+- **About** (gear icon on the repo page): description *Print speed and extruder speed for large-format robotic 3D printing, straight from the CAD model.* Topics: `3d-printing`, `additive-manufacturing`, `robotics`, `kuka`, `slicer`, `step`, `rust`, `egui`. Tick *Releases*.
+- **Social preview** (Settings > General > Social preview): upload `docs/images/social-preview.png`. This is the picture shown when the link is shared in Teams, Slack or email.
+
+## Code signing
+
+The installer and app are not signed, so Windows SmartScreen shows *"Windows protected your PC"* the first few times. To remove that, buy a code-signing certificate and sign both files with `signtool` before publishing the release. The release workflow has a marked place for this step.

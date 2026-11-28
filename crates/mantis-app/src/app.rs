@@ -1,0 +1,1147 @@
+use crate::persist::{self, Saved};
+use crate::theme::{self, card, check_row, mono, muted, section};
+use crate::viewer::{self, Camera, DisplayMesh, ViewOptions};
+use crate::worker::{Job, Msg, Worker};
+use eframe::egui::{self, Color32, RichText};
+use mantis_core::extruder::PointSource;
+use mantis_core::materials::{Material, MaterialLibrary, BUILTIN};
+use mantis_core::speeds::PlanWarning;
+use mantis_core::toolpath::ModelType;
+use mantis_core::{ExtruderProfile, Mesh, PrintPlan, PrintSettings};
+use std::path::Path;
+use std::path::PathBuf;
+use std::sync::Arc;
+
+const DEMO_STEP: &[u8] = include_bytes!("../../mantis-core/tests/fixtures/solid_column_hole.step");
+
+/// Command-line options (also used for automated screenshots).
+#[derive(Default, Clone)]
+pub struct StartOptions {
+    pub model: Option<PathBuf>,
+    pub material: Option<String>,
+    pub screenshot: Option<PathBuf>,
+    pub show_calibration: bool,
+    pub layer: Option<usize>,
+    pub surface: bool,
+    pub demo: bool,
+    pub new_material: bool,
+    /// Starting camera (yaw, pitch, zoom), used for screenshots.
+    pub view: Option<(f32, f32, f32)>,
+}
+
+pub struct App {
+    worker: Worker,
+    settings: PrintSettings,
+    requested: Option<PrintSettings>,
+
+    mesh: Option<Arc<Mesh>>,
+    display: Option<DisplayMesh>,
+    model_name: String,
+    model_path: Option<PathBuf>,
+    last_model: Option<PathBuf>,
+    loading: bool,
+
+    plan: Option<PrintPlan>,
+    generation: u64,
+    plan_seconds: f32,
+
+    selected: usize,
+    follow_smallest: bool,
+
+    library: Option<MaterialLibrary>,
+    materials: Vec<String>,
+    material: Option<Material>,
+    material_dirty: bool,
+    new_open: bool,
+    new_name: String,
+    new_base: String,
+    new_err: Option<String>,
+    confirm_delete: bool,
+    confirm_clear: bool,
+    worked_text: String,
+    worked_note: String,
+
+    cam: Camera,
+    view: ViewOptions,
+    show_calibration: bool,
+    status: Option<(String, bool)>,
+    needs_save: bool,
+
+    screenshot: Option<PathBuf>,
+    screenshot_frames: u32,
+    shot_done: Arc<std::sync::atomic::AtomicBool>,
+    start_layer: Option<usize>,
+    start_view: Option<(f32, f32, f32)>,
+}
+
+impl App {
+    pub fn new(cc: &eframe::CreationContext<'_>, opts: StartOptions) -> Self {
+        theme::apply(&cc.egui_ctx);
+        let saved = persist::load();
+        let materials_dir = saved.materials_dir.clone().or_else(persist::default_materials_dir);
+        let wanted_material = opts.material.clone().or(saved.material.clone());
+        let old_profile = saved.profile.clone();
+        let mut app = Self {
+            worker: Worker::start(cc.egui_ctx.clone()),
+            settings: saved.settings.unwrap_or_default(),
+            requested: None,
+            mesh: None,
+            display: None,
+            model_name: String::new(),
+            model_path: None,
+            last_model: saved.last_model,
+            loading: false,
+            plan: None,
+            generation: 0,
+            plan_seconds: 0.0,
+            selected: 0,
+            follow_smallest: true,
+            library: None,
+            materials: Vec::new(),
+            material: None,
+            material_dirty: false,
+            new_open: false,
+            new_name: String::new(),
+            new_base: BUILTIN.into(),
+            new_err: None,
+            confirm_delete: false,
+            confirm_clear: false,
+            worked_text: String::new(),
+            worked_note: String::new(),
+            cam: Camera::iso(),
+            view: ViewOptions { show_model: true, show_layers: true },
+            show_calibration: opts.show_calibration,
+            status: None,
+            needs_save: false,
+            screenshot: opts.screenshot.clone(),
+            screenshot_frames: 0,
+            shot_done: Default::default(),
+            start_layer: opts.layer,
+            start_view: opts.view,
+        };
+        if opts.surface {
+            app.settings.model_type = ModelType::Surface;
+        }
+        app.open_library(materials_dir, wanted_material);
+        app.migrate_old_results(old_profile);
+        app.new_open = opts.new_material;
+        if let Some(m) = opts.model {
+            app.open_model(m);
+        } else if opts.demo {
+            app.open_demo();
+        }
+        app
+    }
+
+    // ---------- actions ----------
+
+    fn open_model(&mut self, path: PathBuf) {
+        self.loading = true;
+        self.status = None;
+        self.worker.send(Job::Load(path));
+    }
+
+    fn open_demo(&mut self) {
+        self.loading = true;
+        self.worker.send(Job::LoadBytes { name: "demo_column_with_hole.step".into(), bytes: DEMO_STEP.to_vec() });
+    }
+
+    // ---------- materials ----------
+
+    fn open_library(&mut self, dir: Option<PathBuf>, select: Option<String>) {
+        let Some(dir) = dir else {
+            self.status = Some(("No folder available for the material library".into(), true));
+            return;
+        };
+        match MaterialLibrary::open(&dir) {
+            Ok(lib) => {
+                self.library = Some(lib);
+                self.refresh_materials();
+                let name = select
+                    .filter(|n| self.materials.iter().any(|m| m == n))
+                    .unwrap_or_else(|| BUILTIN.to_string());
+                self.select_material(&name);
+            }
+            Err(e) => self.status = Some((e, true)),
+        }
+    }
+
+    fn refresh_materials(&mut self) {
+        self.materials = self.library.as_ref().map(|l| l.list()).unwrap_or_default();
+    }
+
+    fn select_material(&mut self, name: &str) {
+        self.flush_material();
+        let Some(lib) = &self.library else { return };
+        match lib.load(name) {
+            Ok(m) => {
+                self.material = Some(m);
+                self.needs_save = true;
+            }
+            Err(e) => self.status = Some((e, true)),
+        }
+    }
+
+    /// Write the current material's sheet if it changed.
+    fn flush_material(&mut self) {
+        if !self.material_dirty {
+            return;
+        }
+        self.material_dirty = false;
+        if let (Some(lib), Some(m)) = (&self.library, &self.material)
+            && let Err(e) = lib.save(m)
+        {
+            self.status = Some((format!("Could not save material {}: {e}", m.name), true));
+        }
+    }
+
+    fn create_material(&mut self) {
+        let Some(lib) = &self.library else { return };
+        match lib.create(&self.new_name, &self.new_base) {
+            Ok(m) => {
+                let name = m.name.clone();
+                self.status = Some((format!("Created {name}, starting from {} data", self.new_base), false));
+                self.new_open = false;
+                self.new_err = None;
+                self.new_name.clear();
+                self.refresh_materials();
+                self.select_material(&name);
+            }
+            Err(e) => self.new_err = Some(e),
+        }
+    }
+
+    fn delete_material(&mut self) {
+        let Some(name) = self.material.as_ref().map(|m| m.name.clone()) else { return };
+        let Some(lib) = &self.library else { return };
+        match lib.delete(&name) {
+            Ok(()) => {
+                self.material_dirty = false;
+                self.material = None;
+                self.status = Some((format!("Deleted {name} (moved to the 'deleted' folder)"), false));
+                self.refresh_materials();
+                self.select_material(BUILTIN);
+            }
+            Err(e) => self.status = Some((e, true)),
+        }
+    }
+
+    /// Add measured rows from a spreadsheet to the current material.
+    fn add_rows_from_sheet(&mut self, path: &Path) {
+        let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+        let mut tmp = ExtruderProfile::new("import", "");
+        let r = if name.to_lowercase().ends_with(".csv") {
+            std::fs::read_to_string(path).map_err(|e| e.to_string()).and_then(|t| tmp.import_csv(&t).map_err(|e| e.to_string()))
+        } else {
+            tmp.import_spreadsheet(path).map_err(|e| e.to_string())
+        };
+        match (r, &mut self.material) {
+            (Ok(_), Some(m)) => {
+                let n = tmp.points.len();
+                m.profile.points.extend(tmp.points);
+                self.material_dirty = true;
+                self.status = Some((format!("Added {n} measured rows from {name} to {}", m.name), false));
+            }
+            (Err(e), _) => self.status = Some((format!("Could not read {name}: {e}"), true)),
+            (Ok(_), None) => {}
+        }
+    }
+
+    /// v0.3 kept one loaded sheet plus print results in the settings file.
+    /// Move those print results into PPGF so nothing is lost.
+    fn migrate_old_results(&mut self, old: Option<ExtruderProfile>) {
+        let Some(old) = old else { return };
+        let results: Vec<_> = old.points.into_iter().filter(|p| p.source == PointSource::Field).collect();
+        if results.is_empty() {
+            self.needs_save = true;
+            return;
+        }
+        let Some(lib) = &self.library else { return };
+        if let Ok(mut ppgf) = lib.load(BUILTIN) {
+            let n = results.len();
+            ppgf.profile.points.extend(results);
+            if lib.save(&ppgf).is_ok() {
+                self.status = Some((format!("Moved {n} earlier print result(s) into {BUILTIN}"), false));
+                if self.material.as_ref().map(|m| m.name == BUILTIN).unwrap_or(false) {
+                    self.material = Some(ppgf);
+                }
+            }
+        }
+        self.needs_save = true;
+    }
+
+    /// The installer puts "User Guide.html" next to the program.
+    fn open_user_guide(&mut self) {
+        let guide = std::env::current_exe().ok().and_then(|e| e.parent().map(|d| d.join("User Guide.html")));
+        match guide {
+            Some(g) if g.exists() => Self::open_folder(&g),
+            _ => self.status = Some(("User guide not found next to the program. It is in docs/USER_GUIDE.html in the source.".into(), true)),
+        }
+    }
+
+    fn open_folder(path: &Path) {
+        #[cfg(windows)]
+        let cmd = "explorer";
+        #[cfg(target_os = "macos")]
+        let cmd = "open";
+        #[cfg(all(unix, not(target_os = "macos")))]
+        let cmd = "xdg-open";
+        let _ = std::process::Command::new(cmd).arg(path).spawn();
+    }
+
+    fn pick_model(&mut self) {
+        if let Some(p) = rfd::FileDialog::new()
+            .add_filter("CAD model", &["step", "stp", "STEP", "STP", "stl", "STL"])
+            .set_title("Import CAD model")
+            .pick_file()
+        {
+            self.open_model(p);
+        }
+    }
+
+    fn pick_rows_sheet(&mut self) {
+        if let Some(p) = rfd::FileDialog::new()
+            .add_filter("Calibration sheet", &["xlsx", "xls", "ods", "csv"])
+            .set_title("Add measured rows to this material")
+            .pick_file()
+        {
+            self.add_rows_from_sheet(&p);
+        }
+    }
+
+    fn save_state(&mut self) {
+        let s = Saved {
+            settings: Some(self.settings.clone()),
+            profile: None,
+            sheet_name: None,
+            material: self.material.as_ref().map(|m| m.name.clone()),
+            materials_dir: self.library.as_ref().map(|l| l.dir.clone()),
+            last_model: self.model_path.clone().or(self.last_model.clone()),
+        };
+        if let Err(e) = persist::save(&s) {
+            self.status = Some((format!("Could not save settings: {e}"), true));
+        }
+    }
+
+    fn poll_worker(&mut self) {
+        while let Ok(msg) = self.worker.rx.try_recv() {
+            match msg {
+                Msg::Loaded { name, path, mesh, seconds } => {
+                    self.loading = false;
+                    self.display = Some(DisplayMesh::new(&mesh));
+                    self.mesh = Some(mesh);
+                    self.model_name = name;
+                    if path.is_some() {
+                        self.model_path = path;
+                        self.needs_save = true;
+                    }
+                    self.plan = None;
+                    self.requested = None;
+                    self.follow_smallest = true;
+                    self.cam = match self.start_view {
+                        Some((yaw, pitch, zoom)) => Camera { yaw, pitch, zoom, pan: egui::Vec2::ZERO },
+                        None => Camera::iso(),
+                    };
+                    self.status = Some((format!("Model loaded in {seconds:.1} s"), false));
+                }
+                Msg::LoadFailed(e) => {
+                    self.loading = false;
+                    self.status = Some((e, true));
+                }
+                Msg::Planned { generation, plan, seconds } => {
+                    if generation == self.generation {
+                        self.plan_seconds = seconds;
+                        let n = plan.layers.len();
+                        if let Some(l) = self.start_layer.take() {
+                            self.selected = l.saturating_sub(1).min(n.saturating_sub(1));
+                            self.follow_smallest = false;
+                        } else if self.follow_smallest {
+                            self.selected = plan.reference_layer.unwrap_or(0);
+                        } else {
+                            self.selected = self.selected.min(n.saturating_sub(1));
+                        }
+                        self.plan = Some(*plan);
+                    }
+                }
+            }
+        }
+        // Re-plan whenever the settings change.
+        if let Some(mesh) = &self.mesh
+            && self.requested.as_ref() != Some(&self.settings)
+        {
+            self.generation += 1;
+            self.requested = Some(self.settings.clone());
+            self.worker.send(Job::Plan { mesh: mesh.clone(), settings: self.settings.clone(), generation: self.generation });
+        }
+    }
+
+    fn planning(&self) -> bool {
+        self.mesh.is_some() && self.plan.as_ref().map(|p| p.settings != self.settings).unwrap_or(true)
+    }
+
+    fn suggestion(&self) -> Option<mantis_core::Suggestion> {
+        let plan = self.plan.as_ref()?;
+        self.material.as_ref()?.profile.suggest(plan.flow_mm3_s).ok()
+    }
+
+    // ---------- panels ----------
+
+    fn header(&mut self, ui: &mut egui::Ui) {
+        ui.horizontal(|ui| {
+            ui.label(RichText::new("MANTIS").strong().size(16.0));
+            ui.label(RichText::new("PRE-CHECK").strong().size(16.0).color(theme::ACCENT));
+            ui.add_space(12.0);
+            if let Some(d) = &self.display {
+                let s = (d.max.x - d.min.x, d.max.y - d.min.y, d.max.z - d.min.z);
+                ui.label(mono(format!("{} · {:.0} × {:.0} × {:.0} mm", self.model_name, s.0, s.1, s.2), 13.0).color(theme::MUTED));
+            }
+            if self.loading || self.planning() {
+                ui.spinner();
+                ui.label(muted(if self.loading { "Loading model…" } else { "Slicing…" }));
+            }
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                if ui.button("Help").on_hover_text("Open the user guide").clicked() {
+                    self.open_user_guide();
+                }
+                if ui.button("Extruder calibration…").clicked() {
+                    self.show_calibration = true;
+                }
+                if let Some((msg, err)) = &self.status {
+                    let c = if *err { theme::ERR } else { theme::MUTED };
+                    ui.label(RichText::new(msg).size(12.5).color(c));
+                }
+            });
+        });
+    }
+
+    fn inputs(&mut self, ui: &mut egui::Ui) {
+        // 1. MODEL
+        section(ui, "1 · MODEL");
+        ui.horizontal(|ui| {
+            if ui.add_sized([ui.available_width() * 0.62, 34.0], egui::Button::new("Import .step / .stp / .stl…")).clicked() {
+                self.pick_model();
+            }
+            if ui.add_sized([ui.available_width(), 34.0], egui::Button::new("Demo part")).clicked() {
+                self.open_demo();
+            }
+        });
+        if self.mesh.is_none()
+            && let Some(last) = self.last_model.clone()
+        {
+            let name = last.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+            if ui.link(format!("Reopen {name}")).clicked() {
+                self.open_model(last);
+            }
+        }
+        ui.label(muted("You can also drop a file onto the window."));
+        ui.add_space(2.0);
+        ui.columns(2, |c| {
+            let solid = self.settings.model_type == ModelType::Solid;
+            if seg_button(&mut c[0], "Solid", solid).clicked() {
+                self.settings.model_type = ModelType::Solid;
+            }
+            if seg_button(&mut c[1], "Surface", !solid).clicked() {
+                self.settings.model_type = ModelType::Surface;
+            }
+        });
+        ui.label(muted(match self.settings.model_type {
+            ModelType::Solid => "Solid: the bead runs inside the model, offset by half the bead width.",
+            ModelType::Surface => "Surface: the bead is centred on the surface line.",
+        }));
+
+        // 2. BEAD
+        section(ui, "2 · BEAD");
+        egui::Grid::new("bead").num_columns(2).spacing([10.0, 8.0]).show(ui, |ui| {
+            ui.label("Bead width");
+            ui.add(egui::DragValue::new(&mut self.settings.bead_width_mm).range(0.5..=500.0).speed(0.1).suffix(" mm").max_decimals(2));
+            ui.end_row();
+            ui.label("Bead height");
+            ui.add(egui::DragValue::new(&mut self.settings.bead_height_mm).range(0.2..=200.0).speed(0.1).suffix(" mm").max_decimals(2));
+            ui.end_row();
+        });
+        ui.label(muted("Bead height = layer height."));
+
+        // 3. LAYER TIME
+        section(ui, "3 · LAYER TIME");
+        let mut minutes = self.settings.target_layer_time_s / 60.0;
+        ui.spacing_mut().slider_width = ui.available_width() - 90.0;
+        ui.add(egui::Slider::new(&mut minutes, 0.5..=5.0).step_by(0.1).suffix(" min").fixed_decimals(1));
+        if (minutes * 60.0 - self.settings.target_layer_time_s).abs() > 1e-9 {
+            self.settings.target_layer_time_s = (minutes * 60.0 * 10.0).round() / 10.0;
+        }
+        ui.horizontal(|ui| {
+            ui.label(muted("For the smallest layer; larger layers take longer."));
+        });
+        if (self.settings.target_layer_time_s - 90.0).abs() > 1e-9 && ui.link("Reset to 1.5 min").clicked() {
+            self.settings.target_layer_time_s = 90.0;
+        }
+
+        // 4. MATERIAL
+        section(ui, "4 · MATERIAL");
+        let current = self.material.as_ref().map(|m| m.name.clone()).unwrap_or_default();
+        let mut pick: Option<String> = None;
+        egui::ComboBox::from_id_salt("material")
+            .selected_text(RichText::new(&current).strong())
+            .width(ui.available_width() - 8.0)
+            .show_ui(ui, |ui| {
+                for n in &self.materials {
+                    if ui.selectable_label(*n == current, n).clicked() && *n != current {
+                        pick = Some(n.clone());
+                    }
+                }
+            });
+        if let Some(n) = pick {
+            self.select_material(&n);
+        }
+        if let Some(m) = &self.material {
+            let p = &m.profile;
+            let own = p.count(PointSource::Field);
+            let line = match (&m.based_on, p.uses_inherited()) {
+                (Some(b), true) => format!("Using {b} data + {own} print result(s). Own data takes over after results at {} flows ({} so far).", p.drop_inherited_after, p.own_result_flows()),
+                (Some(b), false) => format!("Own data: {own} print result(s). {b} data no longer used."),
+                (None, _) => format!("{} measured rows + {own} print result(s).", p.count(PointSource::Sheet)),
+            };
+            ui.label(muted(line));
+        }
+        ui.horizontal(|ui| {
+            if ui.button("New material…").clicked() {
+                self.new_open = true;
+                self.new_err = None;
+                self.new_base = if self.materials.iter().any(|m| m == BUILTIN) { BUILTIN.into() } else { current.clone() };
+            }
+            if self.material.is_some() && ui.button("View line").clicked() {
+                self.show_calibration = true;
+            }
+        });
+
+        // 5. INSPECT LAYER
+        section(ui, "5 · INSPECT LAYER");
+        if let Some(plan) = &self.plan {
+            let n = plan.layers.len();
+            if n > 0 {
+                let mut layer_no = self.selected + 1;
+                ui.spacing_mut().slider_width = ui.available_width() - 110.0;
+                if ui.add(egui::Slider::new(&mut layer_no, 1..=n).text(format!("/ {n}"))).changed() {
+                    self.selected = layer_no - 1;
+                    self.follow_smallest = false;
+                }
+                if let Some(r) = plan.reference_layer
+                    && ui.link(format!("Jump to smallest layer ({})", r + 1)).clicked()
+                {
+                    self.selected = r;
+                    self.follow_smallest = true;
+                }
+                ui.label(muted("Tip: Up and Down arrow keys step through layers."));
+            }
+        } else {
+            ui.label(muted("Load a model first."));
+        }
+        ui.horizontal(|ui| {
+            ui.checkbox(&mut self.view.show_model, "Show model");
+            ui.checkbox(&mut self.view.show_layers, "Show layers");
+        });
+
+        // 6. WHAT WORKED
+        ui.add_space(4.0);
+        ui.separator();
+        section(ui, "6 · AFTER PRINTING: WHAT WORKED?");
+        let can_record = self.plan.as_ref().map(|p| p.print_speed_mm_s > 0.0).unwrap_or(false) && self.material.is_some();
+        ui.add_enabled_ui(can_record, |ui| {
+            ui.label("Extruder speed that worked");
+            let hint = self.suggestion().map(|s| format!("{:.2}", s.extruder_speed)).unwrap_or_default();
+            ui.add(egui::TextEdit::singleline(&mut self.worked_text).hint_text(hint).desired_width(ui.available_width() - 8.0));
+            ui.add(egui::TextEdit::singleline(&mut self.worked_note).hint_text("Note (optional)").desired_width(ui.available_width() - 8.0));
+            let value = self.worked_text.trim().parse::<f64>().ok();
+            if ui.add_enabled(value.is_some(), egui::Button::new(RichText::new("Save and refine line").strong()).min_size(egui::vec2(ui.available_width() - 8.0, 34.0))).clicked()
+                && let (Some(v), Some(plan), Some(m)) = (value, &self.plan, &mut self.material)
+            {
+                m.profile.add_field_result(plan.print_speed_mm_s, self.settings.bead_width_mm, self.settings.bead_height_mm, v, self.worked_note.trim());
+                self.status = Some((format!("Saved to {}: {:.2} mm/s → extruder {v}", m.name, plan.print_speed_mm_s), false));
+                self.material_dirty = true;
+                self.worked_text.clear();
+                self.worked_note.clear();
+                self.needs_save = true;
+            }
+        });
+        if !can_record {
+            ui.label(muted("Needs a model and a material."));
+        }
+
+        // Advanced
+        ui.add_space(6.0);
+        egui::CollapsingHeader::new(RichText::new("Machine limits & advanced").size(13.0)).show(ui, |ui| {
+            egui::Grid::new("adv").num_columns(2).spacing([10.0, 8.0]).show(ui, |ui| {
+                ui.label("Min print speed");
+                ui.add(egui::DragValue::new(&mut self.settings.limits.min_speed_mm_s).range(0.1..=1000.0).speed(0.5).suffix(" mm/s"));
+                ui.end_row();
+                ui.label("Max print speed");
+                ui.add(egui::DragValue::new(&mut self.settings.limits.max_speed_mm_s).range(1.0..=5000.0).speed(1.0).suffix(" mm/s"));
+                ui.end_row();
+                ui.label("Travel speed");
+                ui.add(egui::DragValue::new(&mut self.settings.travel_speed_factor).range(1.0..=5.0).speed(0.05).prefix("× ").max_decimals(2));
+                ui.end_row();
+                if let Some(m) = &mut self.material {
+                    ui.label("Print result weight");
+                    if ui.add(egui::DragValue::new(&mut m.profile.field_weight).range(1.0..=20.0).speed(0.1).prefix("× ")).changed() {
+                        self.material_dirty = true;
+                    }
+                    ui.end_row();
+                    if m.based_on.is_some() {
+                        ui.label("Own data after");
+                        if ui.add(egui::DragValue::new(&mut m.profile.drop_inherited_after).range(0..=20).suffix(" flows")).changed() {
+                            self.material_dirty = true;
+                        }
+                        ui.end_row();
+                    }
+                }
+            });
+            ui.label(muted("Travel speed is a multiple of the print speed. Print result weight: how much one 'what worked' value counts versus one data row. Own data after: a new material stops using its base material's data once it has print results at this many different flows (0 = never). Weights are saved per material."));
+            ui.add_space(4.0);
+            ui.label("Materials folder");
+            if let Some(lib) = &self.library {
+                ui.label(mono(lib.dir.display().to_string(), 11.5).color(theme::MUTED));
+            }
+            ui.horizontal(|ui| {
+                if ui.button("Open folder").clicked()
+                    && let Some(lib) = &self.library
+                {
+                    Self::open_folder(&lib.dir);
+                }
+                if ui.button("Change…").on_hover_text("Point several PCs at one shared folder to share materials").clicked()
+                    && let Some(dir) = rfd::FileDialog::new().set_title("Materials folder").pick_folder()
+                {
+                    self.flush_material();
+                    let name = self.material.as_ref().map(|m| m.name.clone());
+                    self.open_library(Some(dir), name);
+                }
+            });
+        });
+    }
+
+    fn results(&mut self, ui: &mut egui::Ui) {
+        section(ui, "RECOMMENDED SETTINGS");
+        let Some(plan) = &self.plan else {
+            ui.add_space(8.0);
+            ui.label(muted("Results appear here after a model is loaded."));
+            return;
+        };
+        if plan.reference_layer.is_none() {
+            ui.label(RichText::new("Nothing to print: no layers found.").color(theme::ERR));
+            return;
+        }
+        let sug = self.suggestion();
+
+        card(ui, |ui| {
+            ui.label(muted("Print speed (all layers)"));
+            ui.horizontal(|ui| {
+                ui.label(mono(format!("{:.2}", plan.print_speed_mm_s), 38.0).strong().color(theme::ACCENT));
+                ui.label(muted("mm/s"));
+            });
+            ui.label(muted(format!("{:.0} mm/min · travel {:.2} mm/s", plan.print_speed_mm_s * 60.0, plan.travel_speed_mm_s)));
+        });
+        card(ui, |ui| {
+            ui.label(muted("Extruder speed"));
+            match &sug {
+                Some(s) => {
+                    ui.horizontal(|ui| {
+                        ui.label(mono(format!("{:.2}", s.extruder_speed), 38.0).strong());
+                        ui.label(muted(format!("± {:.2}", s.uncertainty)));
+                    });
+                    if s.extrapolated {
+                        ui.label(RichText::new("Flow is outside this material's data range (extrapolated).").size(12.5).color(theme::WARN));
+                    }
+                }
+                None => {
+                    ui.label(mono("--", 38.0).color(theme::MUTED));
+                    ui.label(muted("Select a material to get this value."));
+                }
+            }
+            ui.label(muted(format!(
+                "flow {:.0} mm³/s = {:.2} × {} × {}",
+                plan.flow_mm3_s, plan.print_speed_mm_s, fmt_num(self.settings.bead_width_mm), fmt_num(self.settings.bead_height_mm)
+            )));
+        });
+        ui.columns(2, |c| {
+            card(&mut c[0], |ui| {
+                ui.label(muted("Layer time"));
+                ui.label(mono(format!("{:.1}–{:.1} min", plan.min_layer_time_s / 60.0, plan.max_layer_time_s / 60.0), 15.0));
+            });
+            card(&mut c[1], |ui| {
+                ui.label(muted("Total print"));
+                ui.label(mono(fmt_duration(plan.total_time_s), 15.0));
+            });
+        });
+
+        let r = plan.reference_layer.unwrap();
+        let rl = &plan.layers[r];
+        section(ui, "SMALLEST CROSS-SECTION (SETS SPEED)");
+        ui.label(mono(format!("Layer {} of {} · z {:.1} mm", r + 1, plan.layers.len(), rl.z_mm), 13.0));
+        ui.label(mono(format!("Print {:.0} mm · travel {:.0} mm", rl.path.print_length_mm, rl.path.travel_length_mm), 13.0));
+
+        if let Some(l) = plan.layers.get(self.selected) {
+            section(ui, &format!("SELECTED LAYER {}", self.selected + 1));
+            ui.label(mono(format!("z {:.1} mm", l.z_mm), 13.0));
+            ui.label(mono(format!("Print {:.0} mm · travel {:.0} mm", l.path.print_length_mm, l.path.travel_length_mm), 13.0));
+            ui.label(mono(format!("Layer time {:.2} min", l.layer_time_s / 60.0), 13.0));
+        }
+
+        section(ui, "CHECKS");
+        let mut speed_ok = true;
+        for w in &plan.warnings {
+            match w {
+                PlanWarning::SpeedCappedAtMax { wanted_mm_s } => {
+                    speed_ok = false;
+                    check_row(ui, theme::WARN_DOT, format!("Needs {wanted_mm_s:.1} mm/s; capped at machine max"));
+                }
+                PlanWarning::SpeedRaisedToMin { wanted_mm_s } => {
+                    speed_ok = false;
+                    check_row(ui, theme::WARN_DOT, format!("Needs {wanted_mm_s:.1} mm/s; raised to machine min"));
+                }
+                _ => {}
+            }
+        }
+        if speed_ok {
+            check_row(ui, theme::OK, "Speed within machine limits");
+        }
+        match &sug {
+            Some(s) if s.extrapolated => check_row(ui, theme::WARN_DOT, "Flow outside material data range"),
+            Some(_) => check_row(ui, theme::OK, "Flow within material data range"),
+            None => check_row(ui, theme::LAYER, "No material selected"),
+        }
+        let find = |f: fn(&PlanWarning) -> Option<usize>| plan.warnings.iter().find_map(f);
+        match find(|w| if let PlanWarning::LayersWithThinFeatures { layers } = w { Some(layers.len()) } else { None }) {
+            Some(n) => check_row(ui, theme::WARN_DOT, format!("Thinner than bead on {n} layer(s)")),
+            None => check_row(ui, theme::OK, "No feature thinner than bead"),
+        }
+        match find(|w| if let PlanWarning::LayersWithOpenLoops { layers } = w { Some(layers.len()) } else { None }) {
+            Some(n) => check_row(ui, theme::ERR, format!("Model has gaps on {n} layer(s)")),
+            None => check_row(ui, theme::OK, "Every layer forms closed loops"),
+        }
+        match find(|w| if let PlanWarning::LayersWithTravel { layers } = w { Some(layers.len()) } else { None }) {
+            Some(n) => check_row(ui, theme::WARN_DOT, format!("Travel moves on {n} layer(s)")),
+            None => check_row(ui, theme::OK, "One continuous path per layer"),
+        }
+        ui.add_space(6.0);
+        ui.label(muted(format!(
+            "{} layers · {:.1} m print · {:.1} m travel · sliced in {:.2} s",
+            plan.layers.len(),
+            plan.total_print_path_m,
+            plan.total_travel_path_m,
+            self.plan_seconds
+        )));
+    }
+
+    fn warnings_strip(&self, ui: &mut egui::Ui) {
+        let Some(plan) = &self.plan else { return };
+        let mut lines: Vec<(Color32, Color32, String)> = Vec::new();
+        for w in &plan.warnings {
+            match w {
+                PlanWarning::LayersWithTravel { layers } => {
+                    let here = plan.layers.get(self.selected).map(|l| l.path.travel_length_mm).unwrap_or(0.0);
+                    let sel = if here > 0.0 { format!(" ({here:.0} mm on this layer)") } else { String::new() };
+                    lines.push((theme::WARN_BG, theme::WARN, format!("Holes or separate parts: {} layer(s) need travel moves{sel}. Travel moves are shown dashed.", layers.len())));
+                }
+                PlanWarning::LayersWithThinFeatures { layers } => lines.push((theme::WARN_BG, theme::WARN, format!("{} layer(s) have features thinner than the bead; those loops are left out.", layers.len()))),
+                PlanWarning::LayersWithOpenLoops { layers } => lines.push((
+                    Color32::from_rgb(0xFD, 0xE4, 0xE1),
+                    theme::ERR,
+                    format!("The model is not closed on {} layer(s). If this is a surface model, switch to Surface.", layers.len()),
+                )),
+                _ => {}
+            }
+        }
+        for (bg, fg, text) in lines {
+            egui::Frame::new().fill(bg).corner_radius(8).inner_margin(egui::Margin::symmetric(12, 8)).show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                ui.label(RichText::new(text).size(13.0).color(fg));
+            });
+        }
+    }
+
+    fn viewer_toolbar(&mut self, ui: &mut egui::Ui) {
+        ui.horizontal(|ui| {
+            if ui.button("Iso").clicked() {
+                self.cam = Camera::iso();
+            }
+            if ui.button("Front").clicked() {
+                self.cam = Camera::front();
+            }
+            if ui.button("Top").clicked() {
+                self.cam = Camera::top();
+            }
+            if ui.button("Fit").clicked() {
+                self.cam.zoom = 1.0;
+                self.cam.pan = egui::Vec2::ZERO;
+            }
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                legend(ui, theme::LAYER, false, "Other layers");
+                legend(ui, theme::TRAVEL, true, "Travel (no print)");
+                legend(ui, theme::ACCENT, false, &format!("Layer {}", self.selected + 1));
+            });
+        });
+    }
+
+    fn calibration_window(&mut self, ctx: &egui::Context) {
+        let mut open = self.show_calibration;
+        let current_flow = self.plan.as_ref().map(|p| p.flow_mm3_s);
+        let mut changed = false;
+        let (mut add_rows, mut delete, mut clear) = (false, false, false);
+        let title = format!("Extruder calibration: {}", self.material.as_ref().map(|m| m.name.as_str()).unwrap_or("none"));
+        let confirm_delete = &mut self.confirm_delete;
+        let confirm_clear = &mut self.confirm_clear;
+        egui::Window::new(title)
+            .id(egui::Id::unique("mantis-calibration-window"))
+            .open(&mut open)
+            .default_size([800.0, 700.0])
+            .pivot(egui::Align2::CENTER_CENTER)
+            .default_pos(ctx.content_rect().center())
+            .resizable(true)
+            .show(ctx, |ui| {
+                let Some(m) = &mut self.material else {
+                    ui.label("No material selected.");
+                    return;
+                };
+                let p = &mut m.profile;
+                let fit = p.fit();
+                let base_fit = p.fit_sheet_only();
+                match &fit {
+                    Ok(f) => {
+                        ui.label(mono(format!("Current line:  extruder = {:.5} × flow {:+.3}   (R² {:.4}, {} points used)", f.slope, f.intercept, f.r_squared, p.points.iter().filter(|q| p.weight(q) > 0.0).count()), 13.0));
+                    }
+                    Err(e) => {
+                        ui.label(RichText::new(format!("No line yet: {e}")).color(theme::ERR));
+                    }
+                }
+                if let Ok(b) = &base_fit {
+                    let label = if m.based_on.is_some() { format!("{} data only:", m.based_on.clone().unwrap_or_default()) } else { "Measured rows only:".into() };
+                    ui.label(mono(format!("{label} extruder = {:.5} × flow {:+.3}", b.slope, b.intercept), 13.0).color(theme::MUTED));
+                }
+                if let Some(b) = &m.based_on {
+                    let msg = if p.uses_inherited() {
+                        format!(
+                            "Started from {b}. Its rows are used until this material has print results at {} different flows (now {}).",
+                            p.drop_inherited_after,
+                            p.own_result_flows()
+                        )
+                    } else {
+                        format!("Started from {b}. This material now has enough of its own results, so {b} rows are no longer used.")
+                    };
+                    ui.label(muted(msg));
+                }
+
+                let used = |q: &mantis_core::extruder::CalPoint| p.weight(q) > 0.0;
+                let pts_of = |src: PointSource, want_used: bool| -> Vec<[f64; 2]> {
+                    p.points.iter().filter(|q| q.source == src && used(q) == want_used).map(|q| [q.flow_mm3_s, q.extruder_speed]).collect()
+                };
+                let sheet_pts = pts_of(PointSource::Sheet, true);
+                let inh_used = pts_of(PointSource::Inherited, true);
+                let inh_unused = pts_of(PointSource::Inherited, false);
+                let field_pts = pts_of(PointSource::Field, true);
+                let max_flow = p.points.iter().map(|q| q.flow_mm3_s).fold(0.0, f64::max).max(current_flow.unwrap_or(0.0)).max(1.0) * 1.1;
+                let base_name = m.based_on.clone().map(|b| format!("{b} rows")).unwrap_or_else(|| "Base rows".into());
+                egui_plot::Plot::new("calplot")
+                    .height(260.0)
+                    .x_axis_label("Volumetric flow (mm³/s)")
+                    .y_axis_label("Extruder speed")
+                    .legend(egui_plot::Legend::default())
+                    .allow_scroll(false)
+                    .show(ui, |pu| {
+                        if let Ok(b) = &base_fit {
+                            pu.line(egui_plot::Line::new("Base data only", vec![[0.0, b.intercept], [max_flow, b.predict(max_flow)]]).color(theme::MUTED).style(egui_plot::LineStyle::dashed_loose()));
+                        }
+                        if let Ok(f) = &fit {
+                            pu.line(egui_plot::Line::new("Current line", vec![[0.0, f.intercept], [max_flow, f.predict(max_flow)]]).color(theme::ACCENT).width(2.5));
+                        }
+                        if !sheet_pts.is_empty() {
+                            pu.points(egui_plot::Points::new("Measured rows", sheet_pts).radius(4.0).color(theme::MUTED).filled(true));
+                        }
+                        if !inh_used.is_empty() {
+                            pu.points(egui_plot::Points::new(base_name.clone(), inh_used).radius(4.0).color(theme::MODEL).filled(true));
+                        }
+                        if !inh_unused.is_empty() {
+                            pu.points(egui_plot::Points::new(format!("{base_name} (not used)"), inh_unused).radius(4.0).color(theme::LAYER).filled(false));
+                        }
+                        if !field_pts.is_empty() {
+                            pu.points(egui_plot::Points::new("Print results", field_pts).radius(6.0).shape(egui_plot::MarkerShape::Diamond).color(theme::TRAVEL).filled(true));
+                        }
+                        if let Some(fl) = current_flow {
+                            pu.vline(egui_plot::VLine::new("This part", fl).color(theme::ACCENT).style(egui_plot::LineStyle::dotted_dense()));
+                        }
+                    });
+
+                ui.horizontal(|ui| {
+                    if ui.button("Add measured rows from a sheet…").clicked() {
+                        add_rows = true;
+                    }
+                    let n_field = p.count(PointSource::Field);
+                    if *confirm_clear {
+                        ui.label(RichText::new(format!("Remove all {n_field} print results?")).color(theme::ERR));
+                        if ui.button("Yes, remove").clicked() {
+                            clear = true;
+                            *confirm_clear = false;
+                        }
+                        if ui.button("Cancel").clicked() {
+                            *confirm_clear = false;
+                        }
+                    } else if ui.add_enabled(n_field > 0, egui::Button::new("Clear print results")).clicked() {
+                        *confirm_clear = true;
+                    }
+                    if m.name != BUILTIN {
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            if *confirm_delete {
+                                if ui.button("Cancel").clicked() {
+                                    *confirm_delete = false;
+                                }
+                                if ui.button(RichText::new("Yes, delete").color(theme::ERR)).clicked() {
+                                    delete = true;
+                                    *confirm_delete = false;
+                                }
+                                ui.label(RichText::new(format!("Delete {}?", m.name)).color(theme::ERR));
+                            } else if ui.button("Delete material").clicked() {
+                                *confirm_delete = true;
+                            }
+                        });
+                    }
+                });
+                ui.separator();
+                let mut remove: Option<usize> = None;
+                let weights: Vec<bool> = p.points.iter().map(|q| p.weight(q) > 0.0).collect();
+                egui::ScrollArea::vertical().max_height(230.0).show(ui, |ui| {
+                    egui::Grid::new("pts").striped(true).num_columns(9).spacing([14.0, 4.0]).show(ui, |ui| {
+                        for h in ["Source", "Print mm/s", "W mm", "H mm", "Flow mm³/s", "Extruder", "Date", "Note", ""] {
+                            ui.label(RichText::new(h).size(12.0).strong().color(theme::MUTED));
+                        }
+                        ui.end_row();
+                        // Newest print results first, then base data.
+                        let mut order: Vec<usize> = (0..p.points.len()).collect();
+                        order.sort_by_key(|&k| (p.points[k].source != PointSource::Field, std::cmp::Reverse(k)));
+                        for k in order {
+                            let q = &p.points[k];
+                            let (src, c) = match q.source {
+                                PointSource::Sheet => ("Measured", theme::MUTED),
+                                PointSource::Inherited => (if weights[k] { "Base" } else { "Base (not used)" }, theme::MUTED),
+                                PointSource::Field => ("Print", theme::TRAVEL),
+                            };
+                            ui.label(RichText::new(src).color(c));
+                            ui.label(mono(fmt_num(q.print_speed_mm_s), 13.0));
+                            ui.label(mono(fmt_num(q.bead_width_mm), 13.0));
+                            ui.label(mono(fmt_num(q.bead_height_mm), 13.0));
+                            ui.label(mono(format!("{:.0}", q.flow_mm3_s), 13.0));
+                            ui.label(mono(format!("{:.3}", q.extruder_speed), 13.0));
+                            ui.label(RichText::new(&q.date).size(12.5));
+                            ui.label(RichText::new(&q.note).size(12.5));
+                            if ui.small_button("Remove").clicked() {
+                                remove = Some(k);
+                            }
+                            ui.end_row();
+                        }
+                    });
+                });
+                if let Some(k) = remove {
+                    p.points.remove(k);
+                    changed = true;
+                }
+                if clear {
+                    p.points.retain(|q| q.source != PointSource::Field);
+                    changed = true;
+                }
+            });
+        self.show_calibration = open;
+        if changed {
+            self.material_dirty = true;
+        }
+        if add_rows {
+            self.pick_rows_sheet();
+        }
+        if delete {
+            self.delete_material();
+        }
+    }
+
+    fn new_material_window(&mut self, ctx: &egui::Context) {
+        if !self.new_open {
+            return;
+        }
+        let mut open = true;
+        let mut create = false;
+        egui::Window::new("New material")
+            .open(&mut open)
+            .collapsible(false)
+            .resizable(false)
+            .pivot(egui::Align2::CENTER_CENTER)
+            .default_pos(ctx.content_rect().center())
+            .show(ctx, |ui| {
+                ui.set_width(360.0);
+                ui.label("Name");
+                let r = ui.add(egui::TextEdit::singleline(&mut self.new_name).hint_text("e.g. ASA-CF 20%").desired_width(340.0));
+                r.request_focus();
+                if r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
+                    create = true;
+                }
+                ui.add_space(4.0);
+                ui.label("Start from the extruder data of");
+                egui::ComboBox::from_id_salt("newbase").selected_text(&self.new_base).width(340.0).show_ui(ui, |ui| {
+                    for n in &self.materials {
+                        ui.selectable_value(&mut self.new_base, n.clone(), n);
+                    }
+                });
+                ui.label(muted("The new material uses this data at first. As you save print results, its own data takes over."));
+                if let Some(e) = &self.new_err {
+                    ui.label(RichText::new(e).color(theme::ERR));
+                }
+                ui.add_space(6.0);
+                if ui.add_enabled(!self.new_name.trim().is_empty(), egui::Button::new(RichText::new("Create material").strong())).clicked() {
+                    create = true;
+                }
+            });
+        if create {
+            self.create_material();
+        }
+        if !open {
+            self.new_open = false;
+        }
+    }
+
+    fn handle_input(&mut self, ctx: &egui::Context) {
+        // Dropped files: a CAD model or a sheet.
+        let dropped: Vec<PathBuf> = ctx.input(|i| i.raw.dropped_files.iter().map(|f| f.path().to_path_buf()).filter(|p| !p.as_os_str().is_empty()).collect());
+        for p in dropped {
+            let ext = p.extension().and_then(|e| e.to_str()).unwrap_or("").to_lowercase();
+            match ext.as_str() {
+                "step" | "stp" | "stl" => self.open_model(p),
+                "xlsx" | "xls" | "ods" | "csv" => self.add_rows_from_sheet(&p),
+                _ => self.status = Some((format!("Unsupported file: .{ext}"), true)),
+            }
+        }
+        // ↑ / ↓ step through layers when no text field has focus.
+        let typing = ctx.memory(|m| m.focused().is_some());
+        if !typing && let Some(plan) = &self.plan {
+            let n = plan.layers.len();
+            let (up, down) = ctx.input(|i| (i.key_pressed(egui::Key::ArrowUp), i.key_pressed(egui::Key::ArrowDown)));
+            if up && self.selected + 1 < n {
+                self.selected += 1;
+                self.follow_smallest = false;
+            }
+            if down && self.selected > 0 {
+                self.selected -= 1;
+                self.follow_smallest = false;
+            }
+        }
+    }
+
+    fn handle_screenshot(&mut self, ctx: &egui::Context) {
+        let Some(path) = self.screenshot.clone() else { return };
+        if self.shot_done.load(std::sync::atomic::Ordering::SeqCst) {
+            ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+            return;
+        }
+        let ready = !self.loading && !self.planning();
+        if ready {
+            self.screenshot_frames += 1;
+        }
+        if self.screenshot_frames == 10 {
+            let done = self.shot_done.clone();
+            let ctx2 = ctx.clone();
+            ctx.send_viewport_cmd(egui::ViewportCommand::Screenshot(egui::ScreenshotCallback::new(move |img| {
+                if let Err(e) = crate::shot::save_png(&path, &img) {
+                    eprintln!("screenshot failed: {e}");
+                }
+                done.store(true, std::sync::atomic::Ordering::SeqCst);
+                ctx2.request_repaint();
+            })));
+        }
+        ctx.request_repaint();
+    }
+}
+
+impl eframe::App for App {
+    fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+        let ctx = ui.ctx().clone();
+        self.poll_worker();
+        self.handle_input(&ctx);
+
+        egui::Panel::top("header")
+            .frame(egui::Frame::new().fill(theme::PANEL).inner_margin(egui::Margin::symmetric(16, 10)).stroke(egui::Stroke::new(1.0, theme::BORDER)))
+            .show(ui, |ui| self.header(ui));
+
+        egui::Panel::left("inputs")
+            .exact_size(320.0)
+            .resizable(false)
+            .frame(egui::Frame::new().fill(theme::PANEL).inner_margin(egui::Margin::symmetric(16, 12)).stroke(egui::Stroke::new(1.0, theme::BORDER)))
+            .show(ui, |ui| {
+                egui::ScrollArea::vertical().show(ui, |ui| {
+                    ui.set_width(ui.available_width());
+                    self.inputs(ui)
+                });
+            });
+
+        egui::Panel::right("results")
+            .exact_size(340.0)
+            .resizable(false)
+            .frame(egui::Frame::new().fill(theme::PANEL).inner_margin(egui::Margin::symmetric(16, 12)).stroke(egui::Stroke::new(1.0, theme::BORDER)))
+            .show(ui, |ui| {
+                egui::ScrollArea::vertical().show(ui, |ui| {
+                    ui.set_width(ui.available_width());
+                    self.results(ui)
+                });
+            });
+
+        egui::CentralPanel::default()
+            .frame(egui::Frame::new().fill(theme::BG).inner_margin(egui::Margin::same(14)))
+            .show(ui, |ui| {
+                self.viewer_toolbar(ui);
+                ui.add_space(4.0);
+                // Reserve room for the warning strip under the viewer.
+                let n_warn = self.plan.as_ref().map(|p| p.warnings.iter().filter(|w| matches!(w, PlanWarning::LayersWithTravel { .. } | PlanWarning::LayersWithThinFeatures { .. } | PlanWarning::LayersWithOpenLoops { .. })).count()).unwrap_or(0);
+                let strip_h = n_warn as f32 * 40.0;
+                let h = (ui.available_height() - strip_h).max(200.0);
+                ui.allocate_ui(egui::vec2(ui.available_width(), h), |ui| {
+                    viewer::show(ui, &mut self.cam, &self.view, self.display.as_ref(), self.plan.as_ref(), self.selected);
+                });
+                ui.add_space(6.0);
+                self.warnings_strip(ui);
+            });
+
+        self.calibration_window(&ctx);
+        self.new_material_window(&ctx);
+
+        self.flush_material();
+        if self.needs_save {
+            self.needs_save = false;
+            self.save_state();
+        }
+        self.handle_screenshot(&ctx);
+    }
+
+    fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
+        self.flush_material();
+        self.save_state();
+    }
+}
+
+fn seg_button(ui: &mut egui::Ui, text: &str, selected: bool) -> egui::Response {
+    let (fill, fg) = if selected { (theme::ACCENT, Color32::WHITE) } else { (theme::PANEL2, theme::TEXT) };
+    ui.add_sized([ui.available_width(), 36.0], egui::Button::new(RichText::new(text).strong().color(fg)).fill(fill))
+}
+
+fn legend(ui: &mut egui::Ui, color: Color32, dashed: bool, text: &str) {
+    ui.label(RichText::new(text).size(12.5));
+    let (r, _) = ui.allocate_exact_size(egui::vec2(24.0, 14.0), egui::Sense::hover());
+    let (a, b) = (r.left_center(), r.right_center());
+    if dashed {
+        ui.painter().extend(egui::Shape::dashed_line(&[a, b], egui::Stroke::new(2.5, color), 5.0, 3.0));
+    } else {
+        ui.painter().line_segment([a, b], egui::Stroke::new(3.0, color));
+    }
+    ui.add_space(8.0);
+}
+
+fn fmt_num(v: f64) -> String {
+    let s = format!("{v:.2}");
+    s.trim_end_matches('0').trim_end_matches('.').to_string()
+}
+
+fn fmt_duration(s: f64) -> String {
+    let m = (s / 60.0).round() as u64;
+    if m >= 60 { format!("{} h {:02} min", m / 60, m % 60) } else { format!("{m} min") }
+}
