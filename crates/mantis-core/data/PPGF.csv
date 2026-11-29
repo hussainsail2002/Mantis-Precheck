@@ -2,6 +2,8 @@ Mantis material,PPGF
 Based on,
 Print result weight,3
 Drop inherited rows after own results at N flows,3
+Density (g/cm3),1.12
+Bulk density in silo (g/cm3),
 
 print speed (mm/s),bead width (mm),bead height (mm),volumetric output (mm3/s),extruder speed,source,note,date
 6,7,2,84,2,sheet,,

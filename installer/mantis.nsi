@@ -1,6 +1,6 @@
 ; Mantis Pre-Check Windows installer (NSIS 3)
 ;
-; Build:  makensis -DVERSION=1.0.0 -DEXE=path\to\mantis-precheck.exe -DOUTDIR=dist installer\mantis.nsi
+; Build:  makensis -DVERSION=2.0.0 -DEXE=path\to\mantis-precheck.exe -DOUTDIR=dist installer\mantis.nsi
 ;
 ; Installs for the current user only (no admin rights needed) into
 ; %LOCALAPPDATA%\Programs\Mantis Pre-Check. Material data in %APPDATA% is
@@ -11,7 +11,7 @@ Unicode true
 !include "FileFunc.nsh"
 
 !ifndef VERSION
-  !define VERSION "1.0.0"
+  !define VERSION "2.0.0"
 !endif
 !ifndef EXE
   !define EXE "..\target\release\mantis-precheck.exe"

@@ -44,3 +44,9 @@ pub fn save(s: &Saved) -> Result<(), String> {
 pub fn default_materials_dir() -> Option<PathBuf> {
     directories::ProjectDirs::from("com", "Vitruvian", "MantisPreCheck").map(|d| d.data_dir().join("materials"))
 }
+
+/// Silo shape file (machine setting, edited by hand, not shown in the app):
+/// %APPDATA%\Vitruvian\MantisPreCheck\config\silo.json on Windows.
+pub fn silo_path() -> Option<PathBuf> {
+    directories::ProjectDirs::from("com", "Vitruvian", "MantisPreCheck").map(|d| d.config_dir().join("silo.json"))
+}

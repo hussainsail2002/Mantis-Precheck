@@ -2,20 +2,22 @@
 //!
 //!   mantis <part.step|part.stl> [--surface] [--bead-width 7]
 //!          [--bead-height 3] [--layer-time 90] [--min-speed 5] [--max-speed 250]
-//!          [--scale 1] [--sheet sheet.csv|sheet.xlsx] [--json]
+//!          [--scale 1] [--sheet sheet.csv|sheet.xlsx] [--density 1.12]
+//!          [--bulk-density 0.56] [--silo silo.json] [--json]
 
 use mantis_core::speeds::PlanWarning;
-use mantis_core::{plan_print, ExtruderProfile, Mesh, ModelType, PrintSettings};
+use mantis_core::{material_need, plan_print, ExtruderProfile, Mesh, ModelType, PrintSettings, Silo};
 use std::process::ExitCode;
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
     if args.is_empty() || args[0] == "-h" || args[0] == "--help" {
-        eprintln!("usage: mantis <part.step|stl> [--surface] [--bead-width mm] [--bead-height mm] [--layer-time s] [--min-speed mm/s] [--max-speed mm/s] [--scale k] [--sheet file] [--json]");
+        eprintln!("usage: mantis <part.step|stl> [--surface] [--bead-width mm] [--bead-height mm] [--layer-time s] [--min-speed mm/s] [--max-speed mm/s] [--scale k] [--sheet file] [--density g/cm3] [--bulk-density g/cm3] [--silo silo.json] [--json]");
         return ExitCode::from(2);
     }
     let mut s = PrintSettings::default();
     let (mut scale, mut sheet, mut json) = (1.0, None::<String>, false);
+    let (mut density, mut bulk, mut silo_file) = (mantis_core::materials::BUILTIN_DENSITY, None::<f64>, None::<String>);
     let mut i = 1;
     while i < args.len() {
         let num = |i: usize| args.get(i + 1).and_then(|v| v.parse::<f64>().ok()).unwrap_or_else(|| panic!("{} needs a number", args[i]));
@@ -30,6 +32,9 @@ fn main() -> ExitCode {
             "--max-speed" => s.limits.max_speed_mm_s = num(i),
             "--scale" => scale = num(i),
             "--sheet" => sheet = args.get(i + 1).cloned(),
+            "--density" => density = num(i),
+            "--bulk-density" => bulk = Some(num(i)),
+            "--silo" => silo_file = args.get(i + 1).cloned(),
             other => { eprintln!("unknown option {other}"); return ExitCode::from(2); }
         }
         i += 2;
@@ -81,6 +86,21 @@ fn main() -> ExitCode {
     }
     println!("LAYER TIME       {:.1} to {:.1} min, total {:.0} min", plan.min_layer_time_s / 60.0, plan.max_layer_time_s / 60.0, plan.total_time_s / 60.0);
     println!("PATH             {:.1} m print, {:.1} m travel", plan.total_print_path_m, plan.total_travel_path_m);
+    let silo = match &silo_file {
+        Some(f) => {
+            let (s, err) = Silo::load_or_create(std::path::Path::new(f));
+            if let Some(e) = err { eprintln!("{e}"); }
+            s
+        }
+        None => Silo::default(),
+    };
+    let bulk = bulk.unwrap_or(density * mantis_core::materials::DEFAULT_BULK_FACTOR);
+    let need = material_need(plan.printed_volume_mm3(), density, bulk, &silo);
+    println!("MATERIAL         part {:.1} kg ({:.1} L at {density} g/cm³)", need.printed_mass_kg, need.printed_volume_cm3 / 1000.0);
+    println!("LOAD IN SILO     {:.1} kg  (fill to {:.0} % of silo, holds {:.0} kg)", need.load_mass_kg, need.fill_fraction * 100.0, need.capacity_kg);
+    if !need.fits {
+        println!("WARNING  more than the silo holds; top up {:.1} kg during the print", need.top_up_kg);
+    }
     for w in &plan.warnings {
         let fmt_layers = |l: &Vec<usize>| {
             let first: Vec<String> = l.iter().take(6).map(|x| (x + 1).to_string()).collect();

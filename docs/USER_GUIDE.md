@@ -26,7 +26,7 @@ No installer? The portable `mantis-precheck.exe` runs on its own as well.
    Choose **Solid** (the bead runs inside the model, offset by half the bead width) or **Surface** (the bead is centred on the surface line).
 2. **Bead**: width and height in mm. Bead height = layer height.
 3. **Layer time**: the target for the smallest layer. Default 1.5 min.
-4. **Material**: pick from the list. Its extruder data loads automatically. **New material…** creates one (see Materials below). **View line** opens the calibration window.
+4. **Material**: pick from the list. Its extruder data and density load automatically. **Density** is the solid density (g/cm³) and sets the part mass. **Bulk density** is how heavy the loose pellets are in the silo; tick *auto* to use half the density, or untick it and enter a measured value. **New material…** creates one (see Materials below). **View line** opens the calibration window.
 5. **Inspect layer**: choose the layer highlighted in the 3D view. The Up and Down arrow keys also work. *Jump to smallest layer* shows the layer that sets the speed.
 6. **After printing: what worked?**: enter the extruder speed that actually worked (and a note if you like), then *Save and refine line*. It is saved to the selected material.
 
@@ -52,7 +52,8 @@ No installer? The portable `mantis-precheck.exe` runs on its own as well.
 - **Layer time** range and **total print** time.
 - **Smallest cross-section**: the layer that sets the speed.
 - **Selected layer**: its height, print and travel length, and layer time.
-- **Checks**: machine limits, material data range, thin features, closed loops, travel moves.
+- **Checks**: machine limits, material data range, thin features, closed loops, travel moves, silo capacity.
+- **Material in silo** (bottom right): the least material to have in the silo before you start, in kg, so the print does not run out. Below it: the part's mass and printed volume, and how full the silo will be. If the print needs more than the silo holds, the number turns red and tells you how much to top up during the print.
 
 ## How the numbers are worked out
 
@@ -64,6 +65,10 @@ No installer? The portable `mantis-precheck.exe` runs on its own as well.
    Travel runs at 1.5x the print speed. Bigger layers take longer.
 5. `flow (mm³/s) = speed × bead width × bead height`
 6. `extruder speed = slope × flow + intercept`, a straight line fitted to the selected material's data.
+7. `printed volume = print path length × bead width × bead height` (travel moves do not extrude).
+   `part mass = printed volume × density`.
+   `load in silo = part mass × (1 + margin) + purge + the reserve that stays in the bottom of the silo`.
+   The silo volume uses the bulk density, because pellets have air between them.
 
 ## Materials
 
@@ -71,7 +76,8 @@ Each material is one sheet (CSV, opens in Excel) in the materials folder,
 `%APPDATA%\Vitruvian\MantisPreCheck\data\materials\` by default.
 
 - **PPGF** is built in, from the original calibration sheet (22 rows). It cannot be deleted.
-- **New material…**: give it a name and pick the material to start from (PPGF by default). All rows of that material are copied in and marked `inherited`.
+- **New material…**: give it a name, its **density** (from the datasheet) and, if you know it, its **bulk density**. Pick the material to start from (PPGF by default). All rows of that material are copied in and marked `inherited`.
+- PPGF density is 1.12 g/cm³ (typical for PP with 30 % glass fibre). Change it on the left panel if your supplier's datasheet says otherwise.
 - Each **what worked?** entry is added to the selected material as a `print` row, with the print speed, bead size, date and note.
 - A material's line uses its measured rows, its print results (3x weight) and its inherited rows, until it has print results at **3 different flows**. Then the inherited rows stop counting and the line is the material's own.
 
@@ -96,11 +102,15 @@ Mantis material,ASA-CF
 Based on,PPGF
 Print result weight,3
 Drop inherited rows after own results at N flows,3
+Density (g/cm3),1.15
+Bulk density in silo (g/cm3),
 
 print speed (mm/s),bead width (mm),bead height (mm),volumetric output (mm3/s),extruder speed,source,note,date
 20,7,3,420,10.727,inherited,,
 30,7,3,630,19.5,print,good bead,2026-11-28
 ```
+
+A blank bulk density means half the density.
 
 `source` is `sheet` (measured), `inherited` (copied from the starting material) or `print` (a what-worked result). You can edit the sheet in Excel while the app is closed; save it as CSV.
 

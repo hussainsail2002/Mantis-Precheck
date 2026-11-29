@@ -7,6 +7,8 @@
 //! Based on,PPGF
 //! Print result weight,3
 //! Drop inherited rows after own results at N flows,3
+//! Density (g/cm3),1.12
+//! Bulk density in silo (g/cm3),0.56
 //!
 //! print speed (mm/s),bead width (mm),bead height (mm),volumetric output (mm3/s),extruder speed,source,note,date
 //! 20,7,3,420,10.73,inherited,,
@@ -20,12 +22,24 @@
 //! * `print`: values the operator confirmed on real prints.
 //!
 //! PPGF is built in and is written to the folder the first time.
+//!
+//! Density is the solid density of the printed material and gives the part
+//! mass. Bulk density is how heavy the loose pellets are in the silo; if it
+//! is blank, half the solid density is used (a common rule of thumb for
+//! pellets).
 
 use crate::extruder::{CalPoint, ExtruderProfile, PointSource};
 use std::path::{Path, PathBuf};
 
 pub const BUILTIN: &str = "PPGF";
+/// PPGF (PP + 30 % glass fibre) solid density, g/cm³ (typical datasheet value).
+pub const BUILTIN_DENSITY: f64 = 1.12;
+/// Bulk density used when none is entered: this share of the solid density.
+pub const DEFAULT_BULK_FACTOR: f64 = 0.5;
 const BUILTIN_CSV: &str = include_str!("../data/PPGF.csv");
+/// The PPGF sheet as v1 wrote it (no density lines), for tests.
+#[cfg(test)]
+pub(crate) const BUILTIN_CSV_V1: &str = include_str!("../tests/fixtures/PPGF_v1.csv");
 const HEADER: [&str; 8] = [
     "print speed (mm/s)",
     "bead width (mm)",
@@ -42,6 +56,33 @@ pub struct Material {
     pub name: String,
     pub based_on: Option<String>,
     pub profile: ExtruderProfile,
+    /// Solid density of the printed material, g/cm³.
+    pub density_g_cm3: Option<f64>,
+    /// Loose pellet density in the silo, g/cm³. None = density × 0.5.
+    pub bulk_density_g_cm3: Option<f64>,
+}
+
+impl Material {
+    pub fn density(&self) -> Option<f64> {
+        self.density_g_cm3.filter(|d| *d > 0.0)
+    }
+    /// Bulk density to use for the silo: the entered value, or half the
+    /// solid density.
+    pub fn bulk_density(&self) -> Option<f64> {
+        self.bulk_density_g_cm3.filter(|d| *d > 0.0).or_else(|| self.density().map(|d| d * DEFAULT_BULK_FACTOR))
+    }
+    pub fn bulk_is_estimated(&self) -> bool {
+        self.bulk_density_g_cm3.filter(|d| *d > 0.0).is_none()
+    }
+}
+
+/// Check a density entered by the user (g/cm³).
+pub fn validate_density(d: f64) -> Result<(), String> {
+    if d.is_finite() && (0.05..=25.0).contains(&d) {
+        Ok(())
+    } else {
+        Err("density must be between 0.05 and 25 g/cm³".into())
+    }
 }
 
 pub struct MaterialLibrary {
@@ -86,7 +127,12 @@ impl MaterialLibrary {
 
     pub fn load(&self, name: &str) -> Result<Material, String> {
         let text = std::fs::read_to_string(self.path_of(name)).map_err(|e| format!("cannot read material {name}: {e}"))?;
-        parse(name, &text)
+        let mut m = parse(name, &text)?;
+        // A PPGF sheet written by v1 has no density: use the built-in value.
+        if name.eq_ignore_ascii_case(BUILTIN) && m.density().is_none() {
+            m.density_g_cm3 = Some(BUILTIN_DENSITY);
+        }
+        Ok(m)
     }
 
     pub fn save(&self, m: &Material) -> Result<(), String> {
@@ -94,10 +140,19 @@ impl MaterialLibrary {
     }
 
     /// Create a new material whose data starts as a copy of `base`
-    /// (all of base's rows, marked as inherited).
-    pub fn create(&self, name: &str, base: &str) -> Result<Material, String> {
+    /// (all of base's rows, marked as inherited). `density` is the solid
+    /// density and `bulk_density` the loose pellet density in g/cm³
+    /// (None = half the solid density).
+    pub fn create(&self, name: &str, base: &str, density: f64, bulk_density: Option<f64>) -> Result<Material, String> {
         let name = name.trim();
         validate_name(name)?;
+        validate_density(density)?;
+        if let Some(b) = bulk_density {
+            validate_density(b).map_err(|_| "bulk density must be between 0.05 and 25 g/cm³".to_string())?;
+            if b > density {
+                return Err("bulk density cannot be more than the solid density".into());
+            }
+        }
         if self.exists(name) {
             return Err(format!("a material called '{name}' already exists"));
         }
@@ -111,7 +166,13 @@ impl MaterialLibrary {
             .iter()
             .map(|p| CalPoint { source: PointSource::Inherited, ..p.clone() })
             .collect();
-        let m = Material { name: name.to_string(), based_on: Some(b.name), profile };
+        let m = Material {
+            name: name.to_string(),
+            based_on: Some(b.name),
+            profile,
+            density_g_cm3: Some(density),
+            bulk_density_g_cm3: bulk_density,
+        };
         self.save(&m)?;
         Ok(m)
     }
@@ -169,6 +230,9 @@ fn to_csv(m: &Material) -> Result<String, String> {
     w.write_record(["Based on", m.based_on.as_deref().unwrap_or("")]).map_err(e)?;
     w.write_record(["Print result weight", &p.field_weight.to_string()]).map_err(e)?;
     w.write_record(["Drop inherited rows after own results at N flows", &p.drop_inherited_after.to_string()]).map_err(e)?;
+    let num = |v: Option<f64>| v.map(|x| x.to_string()).unwrap_or_default();
+    w.write_record(["Density (g/cm3)", &num(m.density_g_cm3)]).map_err(e)?;
+    w.write_record(["Bulk density in silo (g/cm3)", &num(m.bulk_density_g_cm3)]).map_err(e)?;
     w.write_record([""]).map_err(e)?;
     w.write_record(HEADER).map_err(e)?;
     for q in &p.points {
@@ -192,6 +256,7 @@ pub fn parse(name: &str, text: &str) -> Result<Material, String> {
     let mut rdr = csv::ReaderBuilder::new().has_headers(false).flexible(true).from_reader(text.as_bytes());
     let mut profile = ExtruderProfile::new(name, "");
     let mut based_on = None;
+    let (mut density, mut bulk) = (None, None);
     let mut in_data = false;
     for (i, rec) in rdr.records().enumerate() {
         let rec = rec.map_err(|e| format!("{name}.csv line {}: {e}", i + 1))?;
@@ -206,6 +271,10 @@ pub fn parse(name: &str, text: &str) -> Result<Material, String> {
                 profile.field_weight = cell(1).parse().unwrap_or(3.0);
             } else if key.starts_with("drop inherited") {
                 profile.drop_inherited_after = cell(1).parse().unwrap_or(3);
+            } else if key.starts_with("bulk density") {
+                bulk = cell(1).parse::<f64>().ok().filter(|v| *v > 0.0);
+            } else if key.starts_with("density") {
+                density = cell(1).parse::<f64>().ok().filter(|v| *v > 0.0);
             }
             continue;
         }
@@ -232,7 +301,7 @@ pub fn parse(name: &str, text: &str) -> Result<Material, String> {
     if !in_data {
         return Err(format!("{name}.csv has no data header row"));
     }
-    Ok(Material { name: name.to_string(), based_on, profile })
+    Ok(Material { name: name.to_string(), based_on, profile, density_g_cm3: density, bulk_density_g_cm3: bulk })
 }
 
 /// Write via a temporary file and rename, so a crash never leaves a

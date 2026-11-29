@@ -115,6 +115,14 @@ pub struct PrintPlan {
     pub warnings: Vec<PlanWarning>,
 }
 
+impl PrintPlan {
+    /// Volume of material laid down: print path × bead width × bead height,
+    /// mm³. Travel moves do not extrude.
+    pub fn printed_volume_mm3(&self) -> f64 {
+        self.total_print_path_m * 1000.0 * self.settings.bead_width_mm * self.settings.bead_height_mm
+    }
+}
+
 /// Heights at which each layer is sliced: the middle of each bead.
 pub fn layer_heights(mesh: &Mesh, layer_height: f64) -> Vec<f64> {
     let b = mesh.bounds();

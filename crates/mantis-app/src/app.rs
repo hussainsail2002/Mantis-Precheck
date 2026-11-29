@@ -4,10 +4,10 @@ use crate::viewer::{self, Camera, DisplayMesh, ViewOptions};
 use crate::worker::{Job, Msg, Worker};
 use eframe::egui::{self, Color32, RichText};
 use mantis_core::extruder::PointSource;
-use mantis_core::materials::{Material, MaterialLibrary, BUILTIN};
+use mantis_core::materials::{validate_density, Material, MaterialLibrary, BUILTIN};
 use mantis_core::speeds::PlanWarning;
 use mantis_core::toolpath::ModelType;
-use mantis_core::{ExtruderProfile, Mesh, PrintPlan, PrintSettings};
+use mantis_core::{material_need, ExtruderProfile, MaterialNeed, Mesh, PrintPlan, PrintSettings, Silo};
 use std::path::Path;
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -56,6 +56,11 @@ pub struct App {
     new_name: String,
     new_base: String,
     new_err: Option<String>,
+    new_density: String,
+    new_bulk: String,
+    density_text: String,
+    /// Silo shape: machine setting from silo.json, never shown in the UI.
+    silo: Silo,
     confirm_delete: bool,
     confirm_clear: bool,
     worked_text: String,
@@ -104,6 +109,10 @@ impl App {
             new_name: String::new(),
             new_base: BUILTIN.into(),
             new_err: None,
+            new_density: String::new(),
+            new_bulk: String::new(),
+            density_text: String::new(),
+            silo: Silo::default(),
             confirm_delete: false,
             confirm_clear: false,
             worked_text: String::new(),
@@ -121,6 +130,13 @@ impl App {
         };
         if opts.surface {
             app.settings.model_type = ModelType::Surface;
+        }
+        if let Some(p) = persist::silo_path() {
+            let (silo, err) = Silo::load_or_create(&p);
+            app.silo = silo;
+            if let Some(e) = err {
+                app.status = Some((e, true));
+            }
         }
         app.open_library(materials_dir, wanted_material);
         app.migrate_old_results(old_profile);
@@ -175,6 +191,7 @@ impl App {
         let Some(lib) = &self.library else { return };
         match lib.load(name) {
             Ok(m) => {
+                self.density_text.clear();
                 self.material = Some(m);
                 self.needs_save = true;
             }
@@ -197,13 +214,30 @@ impl App {
 
     fn create_material(&mut self) {
         let Some(lib) = &self.library else { return };
-        match lib.create(&self.new_name, &self.new_base) {
+        let Some(density) = parse_num(&self.new_density) else {
+            self.new_err = Some("Enter the material's density (g/cm³)".into());
+            return;
+        };
+        let bulk = if self.new_bulk.trim().is_empty() {
+            None
+        } else {
+            match parse_num(&self.new_bulk) {
+                Some(b) => Some(b),
+                None => {
+                    self.new_err = Some("Bulk density must be a number (or leave it blank)".into());
+                    return;
+                }
+            }
+        };
+        match lib.create(&self.new_name, &self.new_base, density, bulk) {
             Ok(m) => {
                 let name = m.name.clone();
                 self.status = Some((format!("Created {name}, starting from {} data", self.new_base), false));
                 self.new_open = false;
                 self.new_err = None;
                 self.new_name.clear();
+                self.new_density.clear();
+                self.new_bulk.clear();
                 self.refresh_materials();
                 self.select_material(&name);
             }
@@ -379,6 +413,13 @@ impl App {
         self.mesh.is_some() && self.plan.as_ref().map(|p| p.settings != self.settings).unwrap_or(true)
     }
 
+    fn material_need(&self) -> Option<MaterialNeed> {
+        let plan = self.plan.as_ref()?;
+        plan.reference_layer?;
+        let m = self.material.as_ref()?;
+        Some(material_need(plan.printed_volume_mm3(), m.density()?, m.bulk_density()?, &self.silo))
+    }
+
     fn suggestion(&self) -> Option<mantis_core::Suggestion> {
         let plan = self.plan.as_ref()?;
         self.material.as_ref()?.profile.suggest(plan.flow_mm3_s).ok()
@@ -502,6 +543,50 @@ impl App {
                 (None, _) => format!("{} measured rows + {own} print result(s).", p.count(PointSource::Sheet)),
             };
             ui.label(muted(line));
+        }
+        let mut density_changed = false;
+        if let Some(m) = &mut self.material {
+            egui::Grid::new("density").num_columns(2).spacing([10.0, 8.0]).show(ui, |ui| {
+                ui.label("Density");
+                match m.density_g_cm3 {
+                    Some(ref mut d) => {
+                        density_changed |= ui.add(egui::DragValue::new(d).range(0.05..=25.0).speed(0.005).suffix(" g/cm³").max_decimals(3)).changed();
+                    }
+                    None => {
+                        let r = ui.add(egui::TextEdit::singleline(&mut self.density_text).hint_text("g/cm³ needed").desired_width(110.0));
+                        if (r.lost_focus() || ui.button("Set").clicked())
+                            && let Some(d) = parse_num(&self.density_text).filter(|d| validate_density(*d).is_ok())
+                        {
+                            m.density_g_cm3 = Some(d);
+                            self.density_text.clear();
+                            density_changed = true;
+                        }
+                    }
+                }
+                ui.end_row();
+                ui.label("Bulk density");
+                let mut est = m.bulk_is_estimated();
+                let mut bulk = m.bulk_density().unwrap_or(0.0);
+                ui.horizontal(|ui| {
+                    ui.add_enabled_ui(!est && m.density().is_some(), |ui| {
+                        if ui.add(egui::DragValue::new(&mut bulk).range(0.05..=25.0).speed(0.005).suffix(" g/cm³").max_decimals(3)).changed() {
+                            m.bulk_density_g_cm3 = Some(bulk);
+                            density_changed = true;
+                        }
+                    });
+                    if ui.checkbox(&mut est, "auto").on_hover_text("Pellets in the silo: half the solid density").changed() {
+                        m.bulk_density_g_cm3 = if est { None } else { m.density().map(|d| d * 0.5) };
+                        density_changed = true;
+                    }
+                });
+                ui.end_row();
+            });
+            if m.density().is_none() {
+                ui.label(RichText::new("Enter this material's density to see how much to load in the silo.").size(12.5).color(theme::WARN));
+            }
+        }
+        if density_changed {
+            self.material_dirty = true;
         }
         ui.horizontal(|ui| {
             if ui.button("New material…").clicked() {
@@ -721,6 +806,11 @@ impl App {
             Some(n) => check_row(ui, theme::WARN_DOT, format!("Travel moves on {n} layer(s)")),
             None => check_row(ui, theme::OK, "One continuous path per layer"),
         }
+        match self.material_need() {
+            Some(n) if !n.fits => check_row(ui, theme::ERR, format!("Needs {:.0} kg; silo holds {:.0} kg", n.load_mass_kg, n.capacity_kg)),
+            Some(_) => check_row(ui, theme::OK, "Silo holds enough for the whole print"),
+            None => {}
+        }
         ui.add_space(6.0);
         ui.label(muted(format!(
             "{} layers · {:.1} m print · {:.1} m travel · sliced in {:.2} s",
@@ -729,6 +819,58 @@ impl App {
             plan.total_travel_path_m,
             self.plan_seconds
         )));
+    }
+
+    fn silo_card(&mut self, ui: &mut egui::Ui) {
+        section(ui, "MATERIAL IN SILO");
+        let need = self.material_need();
+        let missing = if self.plan.as_ref().and_then(|p| p.reference_layer).is_none() {
+            Some("Load a model to see how much material to load.")
+        } else if self.material.is_none() {
+            Some("Select a material.")
+        } else if self.material.as_ref().and_then(|m| m.density()).is_none() {
+            Some("Enter this material's density (left panel, 4 · Material).")
+        } else {
+            None
+        };
+        card(ui, |ui| {
+            let Some(n) = need else {
+                ui.label(muted("Load at least"));
+                ui.label(mono("--", 30.0).color(theme::MUTED));
+                ui.label(muted(missing.unwrap_or("")));
+                return;
+            };
+            ui.horizontal(|ui| {
+                ui.vertical(|ui| {
+                    ui.set_width(ui.available_width() - 64.0);
+                    ui.label(muted("Load at least"));
+                    ui.horizontal(|ui| {
+                        let c = if n.fits { theme::ACCENT } else { theme::ERR };
+                        ui.label(mono(fmt_kg(n.load_mass_kg), 30.0).strong().color(c));
+                        ui.label(muted("kg"));
+                    });
+                    ui.label(muted(format!("Part {} kg · {:.1} L printed", fmt_kg(n.printed_mass_kg), n.printed_volume_cm3 / 1000.0)));
+                    ui.label(muted(format!(
+                        "Includes {:.0} % margin, purge and the silo's bottom reserve",
+                        self.silo.safety_margin_pct
+                    )));
+                });
+                silo_gauge(ui, n.fill_fraction as f32, n.fits);
+            });
+            if n.fits {
+                ui.label(muted(format!("Fills about {:.0} % of the silo.", n.fill_fraction * 100.0)));
+            } else {
+                ui.label(
+                    RichText::new(format!(
+                        "More than the silo holds ({} kg). Fill it, then top up about {} kg during the print.",
+                        fmt_kg(n.capacity_kg),
+                        fmt_kg(n.top_up_kg)
+                    ))
+                    .size(12.5)
+                    .color(theme::ERR),
+                );
+            }
+        });
     }
 
     fn warnings_strip(&self, ui: &mut egui::Ui) {
@@ -974,7 +1116,11 @@ impl App {
                 ui.set_width(360.0);
                 ui.label("Name");
                 let r = ui.add(egui::TextEdit::singleline(&mut self.new_name).hint_text("e.g. ASA-CF 20%").desired_width(340.0));
-                r.request_focus();
+                // Focus the name box when the window opens, but let the user
+                // move on to the density boxes.
+                if ui.memory(|m| m.focused().is_none()) && self.new_name.is_empty() {
+                    r.request_focus();
+                }
                 if r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
                     create = true;
                 }
@@ -986,11 +1132,21 @@ impl App {
                     }
                 });
                 ui.label(muted("The new material uses this data at first. As you save print results, its own data takes over."));
+                ui.add_space(4.0);
+                egui::Grid::new("newdens").num_columns(2).spacing([10.0, 6.0]).show(ui, |ui| {
+                    ui.label("Density (g/cm³)");
+                    ui.add(egui::TextEdit::singleline(&mut self.new_density).hint_text("e.g. 1.12").desired_width(120.0));
+                    ui.end_row();
+                    ui.label("Bulk density (g/cm³)");
+                    ui.add(egui::TextEdit::singleline(&mut self.new_bulk).hint_text("optional").desired_width(120.0));
+                    ui.end_row();
+                });
+                ui.label(muted("Density: solid density from the datasheet, gives the part mass. Bulk density: loose pellets in the silo; leave blank to use half the density."));
                 if let Some(e) = &self.new_err {
                     ui.label(RichText::new(e).color(theme::ERR));
                 }
                 ui.add_space(6.0);
-                if ui.add_enabled(!self.new_name.trim().is_empty(), egui::Button::new(RichText::new("Create material").strong())).clicked() {
+                if ui.add_enabled(!self.new_name.trim().is_empty() && !self.new_density.trim().is_empty(), egui::Button::new(RichText::new("Create material").strong())).clicked() {
                     create = true;
                 }
             });
@@ -1080,6 +1236,12 @@ impl eframe::App for App {
             .resizable(false)
             .frame(egui::Frame::new().fill(theme::PANEL).inner_margin(egui::Margin::symmetric(16, 12)).stroke(egui::Stroke::new(1.0, theme::BORDER)))
             .show(ui, |ui| {
+                // Material-in-silo card pinned to the bottom-right corner.
+                egui::Panel::bottom("silo")
+                    .resizable(false)
+                    .show_separator_line(false)
+                    .frame(egui::Frame::new().inner_margin(egui::Margin { left: 0, right: 0, top: 8, bottom: 0 }))
+                    .show(ui, |ui| self.silo_card(ui));
                 egui::ScrollArea::vertical().show(ui, |ui| {
                     ui.set_width(ui.available_width());
                     self.results(ui)
@@ -1139,6 +1301,73 @@ fn legend(ui: &mut egui::Ui, color: Color32, dashed: bool, text: &str) {
 fn fmt_num(v: f64) -> String {
     let s = format!("{v:.2}");
     s.trim_end_matches('0').trim_end_matches('.').to_string()
+}
+
+fn parse_num(t: &str) -> Option<f64> {
+    t.trim().replace(',', ".").parse::<f64>().ok().filter(|v| v.is_finite())
+}
+
+fn fmt_kg(kg: f64) -> String {
+    if kg >= 100.0 { format!("{kg:.0}") } else { format!("{kg:.1}") }
+}
+
+/// Small silo picture (cone under a cylinder) filled to `frac` of its volume.
+/// Shape only: no dimensions are shown.
+fn silo_gauge(ui: &mut egui::Ui, frac: f32, fits: bool) {
+    let (rect, _) = ui.allocate_exact_size(egui::vec2(52.0, 86.0), egui::Sense::hover());
+    let p = ui.painter_at(rect.expand(2.0));
+    let (l, r, t, b) = (rect.left() + 4.0, rect.right() - 4.0, rect.top() + 2.0, rect.bottom() - 2.0);
+    let cx = rect.center().x;
+    let cone_top = t + (b - t) * 0.62;
+    let half_outlet = 3.5;
+    // Width of the silo at height y (screen coords).
+    let half_w = |y: f32| {
+        if y <= cone_top { (r - l) / 2.0 } else { half_outlet + ((r - l) / 2.0 - half_outlet) * (b - y) / (b - cone_top) }
+    };
+    // Fill: find the level by volume (sum of thin slices).
+    let n = 60;
+    let dy = (b - t) / n as f32;
+    let slice = |i: usize| {
+        let y = b - (i as f32 + 0.5) * dy;
+        half_w(y).powi(2)
+    };
+    let total: f32 = (0..n).map(slice).sum();
+    let mut acc = 0.0;
+    let mut level = b;
+    for i in 0..n {
+        if acc >= frac * total {
+            break;
+        }
+        acc += slice(i);
+        level = b - (i as f32 + 1.0) * dy;
+    }
+    let fill = if fits { Color32::from_rgb(0xB9, 0xCF, 0xEE) } else { Color32::from_rgb(0xF4, 0xC4, 0xBE) };
+    // Filled region as a polygon from the outlet up to `level`.
+    let mut pts = Vec::new();
+    let steps = 24;
+    for k in 0..=steps {
+        let y = b - (b - level) * k as f32 / steps as f32;
+        pts.push(egui::pos2(cx + half_w(y), y));
+    }
+    for k in (0..=steps).rev() {
+        let y = b - (b - level) * k as f32 / steps as f32;
+        pts.push(egui::pos2(cx - half_w(y), y));
+    }
+    if frac > 0.0 {
+        p.add(egui::Shape::convex_polygon(pts, fill, egui::Stroke::NONE));
+    }
+    let outline = [
+        egui::pos2(l, t),
+        egui::pos2(l, cone_top),
+        egui::pos2(cx - half_outlet, b),
+        egui::pos2(cx + half_outlet, b),
+        egui::pos2(r, cone_top),
+        egui::pos2(r, t),
+    ];
+    p.add(egui::Shape::line(outline.to_vec(), egui::Stroke::new(1.5, theme::MUTED)));
+    if frac > 0.0 && frac < 1.0 {
+        p.line_segment([egui::pos2(cx - half_w(level), level), egui::pos2(cx + half_w(level), level)], egui::Stroke::new(1.5, if fits { theme::ACCENT } else { theme::ERR }));
+    }
 }
 
 fn fmt_duration(s: f64) -> String {

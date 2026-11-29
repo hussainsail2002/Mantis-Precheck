@@ -4,11 +4,13 @@
 //! -> place the bead (solid: inside; surface: centred) -> join loops with
 //! travel moves -> pick ONE print speed from the smallest layer so it hits
 //! the target layer time -> volumetric flow -> extruder speed from the
-//! calibration line.
+//! calibration line. Printed volume × material density gives the mass,
+//! and the silo model turns that into the material to load.
 
 pub mod extruder;
 pub mod materials;
 pub mod mesh;
+pub mod silo;
 pub mod slicer;
 pub mod speeds;
 pub mod step;
@@ -16,6 +18,7 @@ pub mod toolpath;
 
 pub use extruder::{ExtruderProfile, LinearFit, Suggestion};
 pub use mesh::Mesh;
+pub use silo::{material_need, MaterialNeed, Silo};
 pub use slicer::{slice_at, CrossSection};
 pub use speeds::{plan_print, PrintPlan, PrintSettings};
 pub use toolpath::{ModelType, MoveKind};
@@ -210,7 +213,7 @@ mod tests {
     #[test]
     fn new_material_starts_from_ppgf_then_learns() {
         let lib = temp_lib("learn");
-        let mut m = lib.create("ASA-CF", "PPGF").unwrap();
+        let mut m = lib.create("ASA-CF", "PPGF", 1.15, None).unwrap();
         assert_eq!(m.based_on.as_deref(), Some("PPGF"));
         assert_eq!(m.profile.count(extruder::PointSource::Inherited), 22);
         let ppgf = lib.load("PPGF").unwrap().profile.suggest(630.0).unwrap().extruder_speed;
@@ -240,13 +243,13 @@ mod tests {
     #[test]
     fn material_names_are_checked_and_ppgf_is_protected() {
         let lib = temp_lib("names");
-        assert!(lib.create("PPGF", "PPGF").is_err());
-        assert!(lib.create("ppgf", "PPGF").is_err());
-        assert!(lib.create("a/b", "PPGF").is_err());
-        assert!(lib.create("CON", "PPGF").is_err());
-        assert!(lib.create("", "PPGF").is_err());
+        assert!(lib.create("PPGF", "PPGF", 1.1, None).is_err());
+        assert!(lib.create("ppgf", "PPGF", 1.1, None).is_err());
+        assert!(lib.create("a/b", "PPGF", 1.1, None).is_err());
+        assert!(lib.create("CON", "PPGF", 1.1, None).is_err());
+        assert!(lib.create("", "PPGF", 1.1, None).is_err());
         assert!(lib.delete("PPGF").is_err());
-        lib.create("PETG 30% GF", "PPGF").unwrap();
+        lib.create("PETG 30% GF", "PPGF", 1.3, None).unwrap();
         lib.delete("PETG 30% GF").unwrap();
         assert_eq!(lib.list(), vec!["PPGF".to_string()]);
         assert!(lib.dir.join("deleted").join("PETG 30% GF.csv").exists());
@@ -301,5 +304,89 @@ mod tests {
         // Layer 2 starts where layer 1 ended (no travel back).
         let (ea, sb) = (a.last().unwrap(), b.first().unwrap());
         assert!(((ea.x - sb.x).powi(2) + (ea.y - sb.y).powi(2)).sqrt() < 1.0);
+    }
+
+    // ---------- density and silo ----------
+
+    #[test]
+    fn density_is_saved_with_the_material() {
+        let lib = temp_lib("density");
+        // PPGF gets the built-in density, also from an old v1 sheet without it.
+        assert_eq!(lib.load("PPGF").unwrap().density(), Some(materials::BUILTIN_DENSITY));
+        let v1 = materials::BUILTIN_CSV_V1;
+        std::fs::write(lib.path_of("PPGF"), v1).unwrap();
+        let old = lib.load("PPGF").unwrap();
+        assert_eq!(old.density(), Some(materials::BUILTIN_DENSITY));
+        assert!(old.bulk_is_estimated());
+        assert!(close(old.bulk_density().unwrap(), 0.56, 1e-12));
+
+        let m = lib.create("ABS-CF", "PPGF", 1.18, Some(0.62)).unwrap();
+        let back = lib.load("ABS-CF").unwrap();
+        assert_eq!((back.density(), back.bulk_density()), (Some(1.18), Some(0.62)));
+        assert_eq!(back.profile.points.len(), m.profile.points.len());
+        // Bad densities are refused.
+        assert!(lib.create("X1", "PPGF", 0.0, None).is_err());
+        assert!(lib.create("X2", "PPGF", 1.1, Some(1.5)).is_err());
+    }
+
+    #[test]
+    fn silo_volume_cone_plus_cylinder() {
+        let s = Silo { cylinder_diameter_mm: 600.0, cylinder_height_mm: 800.0, cone_height_mm: 400.0, outlet_diameter_mm: 0.0, ..Default::default() };
+        let cone = PI * 300.0 * 300.0 * 400.0 / 3.0;
+        let cyl = PI * 300.0 * 300.0 * 800.0;
+        assert!(close(s.cone_volume_mm3(), cone, 1e-3));
+        assert!(close(s.capacity_mm3(), cone + cyl, 1e-3));
+        // Half-height of a sharp cone holds 1/8 of the cone.
+        assert!(close(s.volume_below_mm3(200.0), cone / 8.0, 1e-3));
+        // Height from volume is the inverse, in the cone and in the cylinder.
+        for h in [37.0, 200.0, 399.0, 400.0, 650.0, 1199.0] {
+            assert!(close(s.height_for_volume_mm(s.volume_below_mm3(h)), h, 1e-6), "{h}");
+        }
+        assert_eq!(s.height_for_volume_mm(1e15), 1200.0);
+    }
+
+    #[test]
+    fn material_need_from_plan() {
+        // 1000 x 500 x 300 box, solid, 7 x 3 bead: 100 layers of 2 x (993 + 493) mm.
+        let m = cuboid(1000.0, 500.0, 300.0);
+        let plan = plan_print(&m, &settings(ModelType::Solid, 7.0, 3.0));
+        let path_mm = 100.0 * 2.0 * (993.0 + 493.0);
+        assert!(close(plan.printed_volume_mm3(), path_mm * 21.0, 1e-3));
+
+        let silo = Silo::default();
+        let n = material_need(plan.printed_volume_mm3(), 1.12, 0.56, &silo);
+        let printed = path_mm * 21.0 / 1000.0 * 1.12 / 1000.0; // kg
+        assert!(close(n.printed_mass_kg, printed, 1e-9));
+        let used = printed * 1.10 + 0.5;
+        let reserve = silo.volume_below_mm3(silo.reserve_height_mm) * 0.56 / 1e6;
+        assert!(close(n.load_mass_kg, used + reserve, 1e-9));
+        assert!(n.fits && n.top_up_kg == 0.0);
+        // Fill height holds exactly the load.
+        assert!(close(silo.volume_below_mm3(n.fill_height_mm) * 0.56 / 1e6, n.load_mass_kg, 1e-6));
+        assert!(n.fill_fraction > 0.0 && n.fill_fraction < 1.0);
+
+        // A tiny silo cannot hold it: flagged with the top-up amount.
+        let small = Silo { cylinder_diameter_mm: 200.0, cylinder_height_mm: 200.0, cone_height_mm: 100.0, outlet_diameter_mm: 40.0, reserve_height_mm: 10.0, ..Default::default() };
+        let t = material_need(plan.printed_volume_mm3(), 1.12, 0.56, &small);
+        assert!(!t.fits && close(t.top_up_kg, t.load_mass_kg - t.capacity_kg, 1e-9));
+        assert_eq!(t.fill_fraction, 1.0);
+    }
+
+    #[test]
+    fn silo_file_is_created_and_read() {
+        let dir = std::env::temp_dir().join(format!("mantis-silo-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let path = dir.join("silo.json");
+        let (s, err) = Silo::load_or_create(&path);
+        assert!(err.is_none() && s == Silo::default() && path.exists());
+        // Edit one value; missing keys keep their defaults.
+        std::fs::write(&path, r#"{ "cylinder_diameter_mm": 900, "cone_height_mm": 500 }"#).unwrap();
+        let (s, err) = Silo::load_or_create(&path);
+        assert!(err.is_none());
+        assert_eq!((s.cylinder_diameter_mm, s.cone_height_mm, s.cylinder_height_mm), (900.0, 500.0, 800.0));
+        // A broken file falls back to the defaults and says why.
+        std::fs::write(&path, "{ not json").unwrap();
+        let (s, err) = Silo::load_or_create(&path);
+        assert!(err.is_some() && s == Silo::default());
     }
 }

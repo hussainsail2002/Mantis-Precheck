@@ -1,6 +1,6 @@
 [package]
 name = "mantis-app"
-version = "1.0.0"
+version = "2.0.0"
 edition = "2024"
 repository = "https://github.com/hussainsail2002/Mantis-Precheck"
 description = "Mantis Pre-Check: print speed and extruder speed from a CAD model"
