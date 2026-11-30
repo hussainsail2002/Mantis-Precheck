@@ -7,6 +7,11 @@
 - Silo shape (inverted cone + cylinder) is a machine setting in `silo.json` in the config folder. It is not shown in the app; see docs/DEVELOPMENT.md.
 - Command line: `--density`, `--bulk-density`, `--silo` and a LOAD IN SILO line.
 - Material sheets from 1.0 open as before; PPGF gets the built-in density.
+- **Editable print speed**: *Edit* on the print speed card sets your own speed. Extruder speed, layer times and total time follow it (no re-slicing). Shows the automatic speed for comparison; warns if outside machine limits or if the smallest layer gets less than the target layer time. *Use automatic* goes back.
+- **Warp risk and hold-down tabs**: the base layers (default first 30 mm) are coloured green to red by how likely they are to lift, from distance to the footprint centre (per island, across-bead weighted), outside corners and free ends. Red pins show suggested tab positions (riskiest points first, then no edge longer than the max spacing, default 400 mm). Results show Low/Medium/High and the tab count. *Did the base lift?* adjusts a per-material warp factor (saved in the material sheet).
+- **Remove model** button.
+- The import button is highlighted (filled, pulsing) until a model is loaded.
+- Command line: `--speed` (manual speed) and a WARP RISK line with tab positions. App: `--speed` start option.
 
 ## 1.0.0 (2026-11-28)
 

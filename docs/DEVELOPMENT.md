@@ -23,10 +23,11 @@ On Linux the app needs the usual X11/Wayland and OpenGL libraries (Mesa).
 | `step.rs` | STEP import (truck CAD kernel), tessellation |
 | `slicer.rs` | Plane cut, loop joining, perimeter, holes, winding |
 | `toolpath.rs` | Solid/surface bead placement, offset, loop order, travel moves |
-| `speeds.rs` | Settings, one print speed from the smallest layer, warnings |
+| `speeds.rs` | Settings, one print speed from the smallest layer, warnings, `with_manual_speed` for a speed the user types in |
 | `extruder.rs` | Calibration data, weighted line fit, print results |
 | `materials.rs` | Material library: one CSV per material (extruder rows, density, bulk density), PPGF built in (`data/PPGF.csv`) |
 | `silo.rs` | Silo shape (inverted cone + cylinder), printed volume to mass, material to load |
+| `warp.rs` | Base warp risk per first-layer point, base layers coloured for the viewer, tab positions |
 
 `crates/mantis-app` (egui desktop app):
 

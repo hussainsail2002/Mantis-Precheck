@@ -2,7 +2,7 @@
 //! Material data lives in the materials folder (one sheet per material).
 //! `profile` and `sheet_name` are only read, to move v0.3 data across.
 
-use mantis_core::{ExtruderProfile, PrintSettings};
+use mantis_core::{ExtruderProfile, PrintSettings, WarpSettings};
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
 
@@ -18,6 +18,9 @@ pub struct Saved {
     /// Folder holding one sheet per material.
     #[serde(default)]
     pub materials_dir: Option<PathBuf>,
+    /// Warp map and tab spacing settings.
+    #[serde(default)]
+    pub warp: Option<WarpSettings>,
 }
 
 pub fn path() -> Option<PathBuf> {

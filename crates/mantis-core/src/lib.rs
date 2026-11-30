@@ -11,6 +11,7 @@ pub mod extruder;
 pub mod materials;
 pub mod mesh;
 pub mod silo;
+pub mod warp;
 pub mod slicer;
 pub mod speeds;
 pub mod step;
@@ -19,6 +20,7 @@ pub mod toolpath;
 pub use extruder::{ExtruderProfile, LinearFit, Suggestion};
 pub use mesh::Mesh;
 pub use silo::{material_need, MaterialNeed, Silo};
+pub use warp::{warp_map, WarpLevel, WarpMap, WarpSettings};
 pub use slicer::{slice_at, CrossSection};
 pub use speeds::{plan_print, PrintPlan, PrintSettings};
 pub use toolpath::{ModelType, MoveKind};
@@ -388,5 +390,126 @@ mod tests {
         std::fs::write(&path, "{ not json").unwrap();
         let (s, err) = Silo::load_or_create(&path);
         assert!(err.is_some() && s == Silo::default());
+    }
+
+    // ---------- manual speed ----------
+
+    #[test]
+    fn manual_speed_recomputes_times_and_flow() {
+        let m = cuboid(1000.0, 500.0, 300.0);
+        let s = settings(ModelType::Solid, 7.0, 3.0);
+        let auto = plan_print(&m, &s);
+        let v = auto.print_speed_mm_s * 0.5;
+        let man = auto.with_manual_speed(v);
+        assert!(man.is_manual() && !auto.is_manual());
+        assert!(close(man.print_speed_mm_s, v, 1e-12));
+        assert!(close(man.flow_mm3_s, v * 21.0, 1e-9));
+        assert!(close(man.travel_speed_mm_s, v * 1.5, 1e-9));
+        // Half the speed: every layer and the total take twice as long.
+        assert!(close(man.total_time_s, auto.total_time_s * 2.0, 1e-6));
+        assert!(close(man.min_layer_time_s, auto.min_layer_time_s * 2.0, 1e-6));
+        // Paths and material do not change.
+        assert!(close(man.printed_volume_mm3(), auto.printed_volume_mm3(), 1e-9));
+        assert!(matches!(man.warnings[0], PlanWarning::ManualSpeed { auto_mm_s } if close(auto_mm_s, auto.print_speed_mm_s, 1e-12)));
+        // Faster than auto: smallest layer under target time; and limits.
+        let fast = auto.with_manual_speed(400.0);
+        assert!(fast.warnings.iter().any(|w| matches!(w, PlanWarning::LayerFasterThanTarget { .. })));
+        assert!(fast.warnings.iter().any(|w| matches!(w, PlanWarning::ManualSpeedOutsideLimits { .. })));
+        // Re-applying keeps the original automatic speed.
+        let again = fast.with_manual_speed(v);
+        assert!(matches!(again.warnings[0], PlanWarning::ManualSpeed { auto_mm_s } if close(auto_mm_s, auto.print_speed_mm_s, 1e-12)));
+        assert!(!again.warnings.iter().any(|w| matches!(w, PlanWarning::LayerFasterThanTarget { .. })));
+    }
+
+    // ---------- warp risk ----------
+
+    fn warp_of(m: &Mesh, ws: &WarpSettings) -> WarpMap {
+        let plan = plan_print(m, &settings(ModelType::Solid, 7.0, 3.0));
+        warp_map(&plan, ws, 1.0).unwrap()
+    }
+
+    #[test]
+    fn warp_rectangle_corners_lift_first() {
+        let w = warp_of(&cuboid(1200.0, 400.0, 60.0), &WarpSettings::default());
+        let near_corner = |p: slicer::P2| {
+            let (dx, dy) = (p.x.min(1200.0 - p.x), p.y.min(400.0 - p.y));
+            dx < 30.0 && dy < 30.0
+        };
+        // The four riskiest points are at the four corners.
+        let mut pts = w.points.clone();
+        pts.sort_by(|a, b| b.risk.partial_cmp(&a.risk).unwrap());
+        let top4: Vec<_> = pts.iter().take(40).filter(|p| near_corner(p.p)).collect();
+        assert!(!top4.is_empty());
+        for q in pts.iter().take(4) {
+            assert!(near_corner(q.p), "{q:?}");
+        }
+        // Mid long edge is much safer than a corner.
+        let mid = w.points.iter().filter(|p| (p.p.x - 600.0).abs() < 20.0).map(|p| p.risk).fold(0.0, f64::max);
+        assert!(mid < 0.5 * w.max_risk, "mid {mid} max {}", w.max_risk);
+        assert_eq!(w.level, WarpLevel::High);
+        // A tab at every corner, and no outline stretch over the max spacing.
+        assert!(w.tabs.iter().filter(|t| near_corner(t.p)).count() == 4);
+        assert_tab_spacing(&w, 3200.0, 400.0);
+        // Base layers are coloured up to the base height.
+        assert_eq!(w.layers.len(), 10);
+    }
+
+    fn assert_tab_spacing(w: &WarpMap, perimeter: f64, max: f64) {
+        assert!(w.tabs.len() as f64 >= (perimeter / max).ceil(), "{} tabs", w.tabs.len());
+        for t in &w.tabs {
+            let gap = w.tabs.iter().filter(|u| *u != t).map(|u| ((u.p.x - t.p.x).powi(2) + (u.p.y - t.p.y).powi(2)).sqrt()).fold(f64::MAX, f64::min);
+            assert!(gap <= max + 1.0, "tab {:?} nearest {gap}", t.p);
+        }
+    }
+
+    #[test]
+    fn warp_round_part_is_even_and_small_parts_are_safer() {
+        let big = warp_of(&frustum(500.0, 500.0, 30.0, 96), &WarpSettings::default());
+        let (lo, hi) = big.points.iter().fold((f64::MAX, 0.0f64), |(a, b), p| (a.min(p.risk), b.max(p.risk)));
+        assert!(hi - lo < 0.06, "{lo}..{hi}");
+        assert_tab_spacing(&big, 2.0 * PI * 496.5, 400.0);
+        assert_eq!(big.tabs.len(), 8);
+        let small = warp_of(&cuboid(150.0, 100.0, 30.0), &WarpSettings::default());
+        assert_eq!(small.level, WarpLevel::Low);
+        assert!(small.max_risk < big.max_risk);
+    }
+
+    #[test]
+    fn warp_islands_shrink_about_their_own_centre() {
+        // Two separate 400 x 400 blocks, 400 mm apart.
+        let mut m = cuboid(400.0, 400.0, 30.0);
+        let mut b = cuboid(400.0, 400.0, 30.0);
+        for t in &mut b.triangles {
+            for v in &mut t.v {
+                v.x += 800.0;
+            }
+        }
+        m.triangles.extend(b.triangles);
+        let w = warp_of(&m, &WarpSettings::default());
+        // The inner corners (x = 400 and x = 800) are as risky as the outer ones.
+        let corner = |x: f64| w.points.iter().filter(|p| (p.p.x - x).abs() < 15.0 && (p.p.y.min(400.0 - p.p.y)) < 15.0).map(|p| p.risk).fold(0.0, f64::max);
+        assert!(close(corner(400.0), corner(0.0), 0.02), "{} {}", corner(400.0), corner(0.0));
+        assert!(close(corner(800.0), corner(1200.0), 0.02));
+    }
+
+    #[test]
+    fn warp_factor_is_saved_and_learns() {
+        let lib = temp_lib("warp");
+        let mut m = lib.load("PPGF").unwrap();
+        assert_eq!(m.warp_factor, 1.0);
+        m.record_base_result(materials::BaseResult::BadLift);
+        m.record_base_result(materials::BaseResult::SomeLift);
+        assert!(close(m.warp_factor, 1.25 * 1.10, 1e-12));
+        lib.save(&m).unwrap();
+        assert!(close(lib.load("PPGF").unwrap().warp_factor, 1.375, 1e-3));
+        for _ in 0..50 {
+            m.record_base_result(materials::BaseResult::NoLift);
+        }
+        assert_eq!(m.warp_factor, 0.5);
+        // Higher factor = higher risk.
+        let plan = plan_print(&cuboid(800.0, 300.0, 30.0), &settings(ModelType::Solid, 7.0, 3.0));
+        let a = warp_map(&plan, &WarpSettings::default(), 1.0).unwrap();
+        let b = warp_map(&plan, &WarpSettings::default(), 1.3).unwrap();
+        assert!(b.max_risk > a.max_risk);
     }
 }

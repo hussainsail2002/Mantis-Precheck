@@ -4,10 +4,10 @@ use crate::viewer::{self, Camera, DisplayMesh, ViewOptions};
 use crate::worker::{Job, Msg, Worker};
 use eframe::egui::{self, Color32, RichText};
 use mantis_core::extruder::PointSource;
-use mantis_core::materials::{validate_density, Material, MaterialLibrary, BUILTIN};
+use mantis_core::materials::{validate_density, BaseResult, Material, MaterialLibrary, BUILTIN};
 use mantis_core::speeds::PlanWarning;
 use mantis_core::toolpath::ModelType;
-use mantis_core::{material_need, ExtruderProfile, MaterialNeed, Mesh, PrintPlan, PrintSettings, Silo};
+use mantis_core::{material_need, warp_map, ExtruderProfile, MaterialNeed, Mesh, PrintPlan, PrintSettings, Silo, WarpLevel, WarpMap, WarpSettings};
 use std::path::Path;
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -22,6 +22,8 @@ pub struct StartOptions {
     pub screenshot: Option<PathBuf>,
     pub show_calibration: bool,
     pub layer: Option<usize>,
+    /// Start with this manual print speed, mm/s.
+    pub speed: Option<f64>,
     pub surface: bool,
     pub demo: bool,
     pub new_material: bool,
@@ -41,7 +43,17 @@ pub struct App {
     last_model: Option<PathBuf>,
     loading: bool,
 
+    /// Plan as the slicer made it (automatic speed).
+    auto_plan: Option<PrintPlan>,
+    /// Plan shown: `auto_plan`, or at the user's manual speed.
     plan: Option<PrintPlan>,
+    /// Print speed set by the user, mm/s (None = automatic).
+    manual_speed: Option<f64>,
+    speed_text: String,
+    editing_speed: bool,
+    warp: Option<WarpMap>,
+    warp_key: Option<(u64, WarpSettings, u64)>,
+    warp_settings: WarpSettings,
     generation: u64,
     plan_seconds: f32,
 
@@ -77,6 +89,7 @@ pub struct App {
     shot_done: Arc<std::sync::atomic::AtomicBool>,
     start_layer: Option<usize>,
     start_view: Option<(f32, f32, f32)>,
+    start_speed: Option<f64>,
 }
 
 impl App {
@@ -96,7 +109,14 @@ impl App {
             model_path: None,
             last_model: saved.last_model,
             loading: false,
+            auto_plan: None,
             plan: None,
+            manual_speed: opts.speed,
+            speed_text: String::new(),
+            editing_speed: false,
+            warp: None,
+            warp_key: None,
+            warp_settings: saved.warp.clone().unwrap_or_default(),
             generation: 0,
             plan_seconds: 0.0,
             selected: 0,
@@ -118,7 +138,7 @@ impl App {
             worked_text: String::new(),
             worked_note: String::new(),
             cam: Camera::iso(),
-            view: ViewOptions { show_model: true, show_layers: true },
+            view: ViewOptions { show_model: true, show_layers: true, show_warp: true },
             show_calibration: opts.show_calibration,
             status: None,
             needs_save: false,
@@ -127,6 +147,7 @@ impl App {
             shot_done: Default::default(),
             start_layer: opts.layer,
             start_view: opts.view,
+            start_speed: opts.speed,
         };
         if opts.surface {
             app.settings.model_type = ModelType::Surface;
@@ -351,6 +372,7 @@ impl App {
             material: self.material.as_ref().map(|m| m.name.clone()),
             materials_dir: self.library.as_ref().map(|l| l.dir.clone()),
             last_model: self.model_path.clone().or(self.last_model.clone()),
+            warp: Some(self.warp_settings.clone()),
         };
         if let Err(e) = persist::save(&s) {
             self.status = Some((format!("Could not save settings: {e}"), true));
@@ -370,6 +392,10 @@ impl App {
                         self.needs_save = true;
                     }
                     self.plan = None;
+                    self.auto_plan = None;
+                    self.warp = None;
+                    self.manual_speed = self.start_speed.take();
+                    self.editing_speed = false;
                     self.requested = None;
                     self.follow_smallest = true;
                     self.cam = match self.start_view {
@@ -394,7 +420,8 @@ impl App {
                         } else {
                             self.selected = self.selected.min(n.saturating_sub(1));
                         }
-                        self.plan = Some(*plan);
+                        self.auto_plan = Some(*plan);
+                        self.apply_speed();
                     }
                 }
             }
@@ -410,7 +437,57 @@ impl App {
     }
 
     fn planning(&self) -> bool {
-        self.mesh.is_some() && self.plan.as_ref().map(|p| p.settings != self.settings).unwrap_or(true)
+        self.mesh.is_some() && self.auto_plan.as_ref().map(|p| p.settings != self.settings).unwrap_or(true)
+    }
+
+    /// Rebuild the shown plan from the sliced plan and the manual speed.
+    /// No re-slicing: only times, flow and travel speed change.
+    fn apply_speed(&mut self) {
+        self.plan = self.auto_plan.as_ref().map(|p| match self.manual_speed {
+            Some(v) if p.reference_layer.is_some() => p.with_manual_speed(v),
+            _ => p.clone(),
+        });
+    }
+
+    fn set_manual_speed(&mut self, v: Option<f64>) {
+        self.manual_speed = v.filter(|v| v.is_finite() && *v > 0.0);
+        self.editing_speed = false;
+        self.apply_speed();
+    }
+
+    /// Recompute the warp map when the plan, warp settings or the material's
+    /// warp factor change.
+    fn refresh_warp(&mut self) {
+        let factor = self.material.as_ref().map(|m| m.warp_factor).unwrap_or(1.0);
+        let key = (self.generation, self.warp_settings.clone(), factor.to_bits());
+        if self.auto_plan.is_none() {
+            self.warp = None;
+            self.warp_key = None;
+            return;
+        }
+        if self.warp_key.as_ref() == Some(&key) {
+            return;
+        }
+        self.warp = self.auto_plan.as_ref().and_then(|p| warp_map(p, &self.warp_settings, factor));
+        self.warp_key = Some(key);
+    }
+
+    fn remove_model(&mut self) {
+        self.generation += 1; // ignore any slicing still running
+        self.mesh = None;
+        self.display = None;
+        self.plan = None;
+        self.auto_plan = None;
+        self.warp = None;
+        self.warp_key = None;
+        self.manual_speed = None;
+        self.editing_speed = false;
+        self.requested = None;
+        self.model_name.clear();
+        self.model_path = None;
+        self.selected = 0;
+        self.follow_smallest = true;
+        self.status = Some(("Model removed".into(), false));
     }
 
     fn material_need(&self) -> Option<MaterialNeed> {
@@ -459,7 +536,24 @@ impl App {
         // 1. MODEL
         section(ui, "1 · MODEL");
         ui.horizontal(|ui| {
-            if ui.add_sized([ui.available_width() * 0.62, 34.0], egui::Button::new("Import .step / .stp / .stl…")).clicked() {
+            // Before a model is loaded the import button is filled and
+            // pulses, so a new user sees where to start.
+            let fresh = self.mesh.is_none() && !self.loading;
+            let import = if fresh {
+                let t = ui.input(|i| i.time) as f32;
+                let glow = 0.5 + 0.5 * (t * 3.0).sin();
+                ui.ctx().request_repaint_after(std::time::Duration::from_millis(33));
+                egui::Button::new(RichText::new("Import .step / .stp / .stl…").strong().color(Color32::WHITE))
+                    .fill(theme::ACCENT)
+                    .stroke(egui::Stroke::new(1.5 + 2.5 * glow, theme::ACCENT.gamma_multiply(0.25 + 0.5 * glow)))
+            } else {
+                egui::Button::new("Import .step / .stp / .stl…")
+            };
+            let r = ui.add_sized([ui.available_width() * 0.62, 34.0], import);
+            if fresh {
+                r.clone().on_hover_text("Start here: open your CAD file");
+            }
+            if r.clicked() {
                 self.pick_model();
             }
             if ui.add_sized([ui.available_width(), 34.0], egui::Button::new("Demo part")).clicked() {
@@ -474,7 +568,18 @@ impl App {
                 self.open_model(last);
             }
         }
-        ui.label(muted("You can also drop a file onto the window."));
+        if self.mesh.is_some() {
+            ui.horizontal(|ui| {
+                ui.label(mono(&self.model_name, 12.5).color(theme::MUTED));
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    if ui.button("Remove model").on_hover_text("Clear the model and its results").clicked() {
+                        self.remove_model();
+                    }
+                });
+            });
+        } else {
+            ui.label(muted("Start here: import your CAD file, or drop it onto the window."));
+        }
         ui.add_space(2.0);
         ui.columns(2, |c| {
             let solid = self.settings.model_type == ModelType::Solid;
@@ -651,6 +756,30 @@ impl App {
         if !can_record {
             ui.label(muted("Needs a model and a material."));
         }
+        ui.add_space(6.0);
+        ui.label("Did the base lift?");
+        let mut base = None;
+        ui.add_enabled_ui(can_record, |ui| {
+            ui.columns(3, |c| {
+                if c[0].add_sized([c[0].available_width(), 28.0], egui::Button::new("No")).clicked() {
+                    base = Some(BaseResult::NoLift);
+                }
+                if c[1].add_sized([c[1].available_width(), 28.0], egui::Button::new("A little")).clicked() {
+                    base = Some(BaseResult::SomeLift);
+                }
+                if c[2].add_sized([c[2].available_width(), 28.0], egui::Button::new("Badly")).clicked() {
+                    base = Some(BaseResult::BadLift);
+                }
+            });
+        });
+        if let (Some(r), Some(m)) = (base, &mut self.material) {
+            m.record_base_result(r);
+            self.material_dirty = true;
+            self.status = Some((format!("Saved to {}: warp factor now {:.2}", m.name, m.warp_factor), false));
+        }
+        if let Some(m) = &self.material {
+            ui.label(muted(format!("Adjusts {}'s warp risk (factor {:.2}).", m.name, m.warp_factor)));
+        }
 
         // Advanced
         ui.add_space(6.0);
@@ -680,6 +809,25 @@ impl App {
                     }
                 }
             });
+            ui.add_space(4.0);
+            egui::Grid::new("warp_adv").num_columns(2).spacing([10.0, 8.0]).show(ui, |ui| {
+                let w = &mut self.warp_settings;
+                let mut ch = false;
+                ui.label("Base height (warp)");
+                ch |= ui.add(egui::DragValue::new(&mut w.base_height_mm).range(3.0..=500.0).speed(1.0).suffix(" mm")).changed();
+                ui.end_row();
+                ui.label("Max tab spacing");
+                ch |= ui.add(egui::DragValue::new(&mut w.max_tab_spacing_mm).range(50.0..=5000.0).speed(5.0).suffix(" mm")).changed();
+                ui.end_row();
+                ui.label("Min tab spacing");
+                ch |= ui.add(egui::DragValue::new(&mut w.min_tab_spacing_mm).range(10.0..=2000.0).speed(5.0).suffix(" mm")).changed();
+                ui.end_row();
+                if ch {
+                    w.min_tab_spacing_mm = w.min_tab_spacing_mm.min(w.max_tab_spacing_mm);
+                    self.needs_save = true;
+                }
+            });
+            ui.label(muted("Base height: layers up to this height are coloured by warp risk. Tabs are placed at the riskiest points, at least the min spacing apart, and so that no edge goes longer than the max spacing without one."));
             ui.label(muted("Travel speed is a multiple of the print speed. Print result weight: how much one 'what worked' value counts versus one data row. Own data after: a new material stops using its base material's data once it has print results at this many different flows (0 = never). Weights are saved per material."));
             ui.add_space(4.0);
             ui.label("Materials folder");
@@ -703,6 +851,80 @@ impl App {
         });
     }
 
+    /// Print speed: automatic, or typed in by the user. Everything else
+    /// (extruder speed, layer times, total time) follows the shown speed.
+    fn speed_card(&mut self, ui: &mut egui::Ui) {
+        let Some(plan) = &self.plan else { return };
+        let (v, travel) = (plan.print_speed_mm_s, plan.travel_speed_mm_s);
+        let auto = self.auto_plan.as_ref().map(|p| p.print_speed_mm_s).unwrap_or(v);
+        let manual = self.manual_speed.is_some();
+        let mut action: Option<Option<f64>> = None;
+        let mut start_edit = false;
+        if manual && self.speed_text.is_empty() {
+            self.speed_text = format!("{v:.2}");
+        }
+        card(ui, |ui| {
+            ui.horizontal(|ui| {
+                ui.label(muted(if manual { "Print speed · set by you" } else { "Print speed (all layers)" }));
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    if manual {
+                        if ui.small_button("Use automatic").on_hover_text(format!("Back to {auto:.2} mm/s from the smallest layer")).clicked() {
+                            action = Some(None);
+                        }
+                    } else if !self.editing_speed && ui.small_button("Edit").on_hover_text("Type in a print speed you know works").clicked() {
+                        start_edit = true;
+                    }
+                });
+            });
+            if self.editing_speed || manual {
+                ui.horizontal(|ui| {
+                    let r = ui.add(
+                        egui::TextEdit::singleline(&mut self.speed_text)
+                            .font(egui::FontId::monospace(30.0))
+                            .text_color(theme::ACCENT)
+                            .desired_width(150.0),
+                    );
+                    if self.editing_speed && !r.has_focus() && !r.lost_focus() && self.speed_text == format!("{v:.2}") {
+                        r.request_focus();
+                    }
+                    ui.label(muted("mm/s"));
+                    let enter = r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+                    if (enter || ui.button("Apply").clicked() || (r.lost_focus() && !self.editing_speed))
+                        && let Some(n) = parse_num(&self.speed_text)
+                        && n > 0.0
+                    {
+                        action = Some(Some(n));
+                    }
+                    if self.editing_speed && ui.input(|i| i.key_pressed(egui::Key::Escape)) {
+                        self.editing_speed = false;
+                    }
+                });
+                if manual {
+                    ui.label(muted(format!("Automatic would be {auto:.2} mm/s ({}).", if v > auto { "you are faster" } else if v < auto { "you are slower" } else { "same" })));
+                }
+            } else {
+                ui.horizontal(|ui| {
+                    ui.label(mono(format!("{v:.2}"), 38.0).strong().color(theme::ACCENT));
+                    ui.label(muted("mm/s"));
+                });
+            }
+            ui.label(muted(format!("{:.0} mm/min · travel {:.2} mm/s", v * 60.0, travel)));
+        });
+        if start_edit {
+            self.editing_speed = true;
+            self.speed_text = format!("{v:.2}");
+        }
+        if let Some(a) = action {
+            self.set_manual_speed(a);
+            if let Some(p) = &self.plan {
+                self.speed_text = format!("{:.2}", p.print_speed_mm_s);
+            }
+        }
+        if !self.editing_speed && !manual {
+            self.speed_text = format!("{v:.2}");
+        }
+    }
+
     fn results(&mut self, ui: &mut egui::Ui) {
         section(ui, "RECOMMENDED SETTINGS");
         let Some(plan) = &self.plan else {
@@ -714,16 +936,9 @@ impl App {
             ui.label(RichText::new("Nothing to print: no layers found.").color(theme::ERR));
             return;
         }
+        self.speed_card(ui);
+        let Some(plan) = &self.plan else { return };
         let sug = self.suggestion();
-
-        card(ui, |ui| {
-            ui.label(muted("Print speed (all layers)"));
-            ui.horizontal(|ui| {
-                ui.label(mono(format!("{:.2}", plan.print_speed_mm_s), 38.0).strong().color(theme::ACCENT));
-                ui.label(muted("mm/s"));
-            });
-            ui.label(muted(format!("{:.0} mm/min · travel {:.2} mm/s", plan.print_speed_mm_s * 60.0, plan.travel_speed_mm_s)));
-        });
         card(ui, |ui| {
             ui.label(muted("Extruder speed"));
             match &sug {
@@ -770,6 +985,29 @@ impl App {
             ui.label(mono(format!("Layer time {:.2} min", l.layer_time_s / 60.0), 13.0));
         }
 
+        if let Some(w) = &self.warp {
+            section(ui, "HOLD-DOWN (BASE WARP RISK)");
+            card(ui, |ui| {
+                let (txt, col) = match w.level {
+                    WarpLevel::High => ("High", theme::ERR),
+                    WarpLevel::Medium => ("Medium", theme::WARN_DOT),
+                    WarpLevel::Low => ("Low", theme::OK),
+                };
+                ui.horizontal(|ui| {
+                    ui.label(muted("Warp risk"));
+                    ui.label(RichText::new(txt).strong().color(col));
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        ui.label(mono(format!("{}", w.tabs.len()), 22.0).strong());
+                        ui.label(muted("tabs"));
+                    });
+                });
+                ui.label(muted(format!(
+                    "Red areas on the first {:.0} mm lift first. Red pins in the 3D view: where to screw tabs down.",
+                    self.warp_settings.base_height_mm
+                )));
+            });
+        }
+
         section(ui, "CHECKS");
         let mut speed_ok = true;
         for w in &plan.warnings {
@@ -781,6 +1019,13 @@ impl App {
                 PlanWarning::SpeedRaisedToMin { wanted_mm_s } => {
                     speed_ok = false;
                     check_row(ui, theme::WARN_DOT, format!("Needs {wanted_mm_s:.1} mm/s; raised to machine min"));
+                }
+                PlanWarning::ManualSpeedOutsideLimits { min_mm_s, max_mm_s } => {
+                    speed_ok = false;
+                    check_row(ui, theme::ERR, format!("Your speed is outside the machine limits ({min_mm_s}–{max_mm_s} mm/s)"));
+                }
+                PlanWarning::LayerFasterThanTarget { layer, layer_time_s } => {
+                    check_row(ui, theme::WARN_DOT, format!("Layer {} takes {:.2} min, under the {:.1} min target", layer + 1, layer_time_s / 60.0, self.settings.target_layer_time_s / 60.0));
                 }
                 _ => {}
             }
@@ -805,6 +1050,13 @@ impl App {
         match find(|w| if let PlanWarning::LayersWithTravel { layers } = w { Some(layers.len()) } else { None }) {
             Some(n) => check_row(ui, theme::WARN_DOT, format!("Travel moves on {n} layer(s)")),
             None => check_row(ui, theme::OK, "One continuous path per layer"),
+        }
+        if let Some(w) = &self.warp {
+            match w.level {
+                WarpLevel::High => check_row(ui, theme::ERR, format!("High warp risk at the base: hold down with {} tabs", w.tabs.len())),
+                WarpLevel::Medium => check_row(ui, theme::WARN_DOT, format!("Some warp risk at the base: {} tabs suggested", w.tabs.len())),
+                WarpLevel::Low => check_row(ui, theme::OK, "Low warp risk at the base"),
+            }
         }
         match self.material_need() {
             Some(n) if !n.fits => check_row(ui, theme::ERR, format!("Needs {:.0} kg; silo holds {:.0} kg", n.load_mass_kg, n.capacity_kg)),
@@ -915,6 +1167,8 @@ impl App {
                 self.cam.zoom = 1.0;
                 self.cam.pan = egui::Vec2::ZERO;
             }
+            ui.add_space(8.0);
+            ui.checkbox(&mut self.view.show_warp, "Warp risk").on_hover_text("Colour the base layers by how likely they are to lift, and show tab positions");
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 legend(ui, theme::LAYER, false, "Other layers");
                 legend(ui, theme::TRAVEL, true, "Travel (no print)");
@@ -1258,7 +1512,7 @@ impl eframe::App for App {
                 let strip_h = n_warn as f32 * 40.0;
                 let h = (ui.available_height() - strip_h).max(200.0);
                 ui.allocate_ui(egui::vec2(ui.available_width(), h), |ui| {
-                    viewer::show(ui, &mut self.cam, &self.view, self.display.as_ref(), self.plan.as_ref(), self.selected);
+                    viewer::show(ui, &mut self.cam, &self.view, self.display.as_ref(), self.plan.as_ref(), self.warp.as_ref(), self.selected);
                 });
                 ui.add_space(6.0);
                 self.warnings_strip(ui);
@@ -1266,6 +1520,7 @@ impl eframe::App for App {
 
         self.calibration_window(&ctx);
         self.new_material_window(&ctx);
+        self.refresh_warp();
 
         self.flush_material();
         if self.needs_save {
