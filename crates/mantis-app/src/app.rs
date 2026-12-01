@@ -1102,10 +1102,14 @@ impl App {
                         ui.label(muted("kg"));
                     });
                     ui.label(muted(format!("Part {} kg · {:.1} L printed", fmt_kg(n.printed_mass_kg), n.printed_volume_cm3 / 1000.0)));
-                    ui.label(muted(format!(
-                        "Includes {:.0} % margin, purge and the silo's bottom reserve",
-                        self.silo.safety_margin_pct
-                    )));
+                    let mut extra = vec![format!("{:.0} % margin", self.silo.safety_margin_pct)];
+                    if self.silo.purge_kg > 0.0 {
+                        extra.push("purge".into());
+                    }
+                    if n.reserve_mass_kg > 0.0 {
+                        extra.push("the silo's bottom reserve".into());
+                    }
+                    ui.label(muted(format!("Includes {}", extra.join(", "))));
                 });
                 silo_gauge(ui, n.fill_fraction as f32, n.fits);
             });

@@ -72,7 +72,7 @@ No installer? The portable `mantis-precheck.exe` runs on its own as well.
 6. `extruder speed = slope × flow + intercept`, a straight line fitted to the selected material's data.
 7. `printed volume = print path length × bead width × bead height` (travel moves do not extrude).
    `part mass = printed volume × density`.
-   `load in silo = part mass × (1 + margin) + purge + the reserve that stays in the bottom of the silo`.
+   `load in silo = part mass × 1.10` (10 % margin, so you never run short; the silo feeds right down to the outlet).
    The silo volume uses the bulk density, because pellets have air between them.
 
 ## Warp risk and hold-down tabs

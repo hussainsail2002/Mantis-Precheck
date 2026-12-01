@@ -60,7 +60,7 @@ print speed    = (print length + travel length / 1.5) / target layer time      (
 flow (mm³/s)   = print speed × bead width × bead height
 extruder speed = slope × flow + intercept                                        (selected material)
 part mass      = print path × bead width × bead height × density
-load in silo   = part mass × (1 + margin) + purge + silo bottom reserve
+load in silo   = part mass × 1.10                                                (10 % margin)
 ```
 
 ## Screenshots

@@ -40,7 +40,7 @@ pub struct Silo {
 
 impl Default for Silo {
     fn default() -> Self {
-        // Vitruvian silo, measured 2026-12-01 (inches, converted to mm):
+        // Vitruvian silo, measured outside on 2026-12-01 (inches, to mm):
         // total height 53 in, cylinder 39 in (so cone 14 in), circumference
         // 76 in where the cone meets the cylinder and 30 in at the outlet.
         const IN: f64 = 25.4;
@@ -49,9 +49,11 @@ impl Default for Silo {
             cylinder_height_mm: 39.0 * IN,                          // 990.6 mm
             cone_height_mm: 14.0 * IN,                              // 355.6 mm
             outlet_diameter_mm: 30.0 * IN / std::f64::consts::PI,   // 242.6 mm
-            reserve_height_mm: 50.0,
+            // Feeds all the way down to the outlet: no dead reserve.
+            reserve_height_mm: 0.0,
+            // Measured outside; tell the user 10 % more than the part needs.
             safety_margin_pct: 10.0,
-            purge_kg: 0.5,
+            purge_kg: 0.0,
         }
     }
 }

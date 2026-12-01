@@ -359,7 +359,7 @@ mod tests {
         let n = material_need(plan.printed_volume_mm3(), 1.12, 0.56, &silo);
         let printed = path_mm * 21.0 / 1000.0 * 1.12 / 1000.0; // kg
         assert!(close(n.printed_mass_kg, printed, 1e-9));
-        let used = printed * 1.10 + 0.5;
+        let used = printed * 1.10 + silo.purge_kg;
         let reserve = silo.volume_below_mm3(silo.reserve_height_mm) * 0.56 / 1e6;
         assert!(close(n.load_mass_kg, used + reserve, 1e-9));
         assert!(n.fits && n.top_up_kg == 0.0);

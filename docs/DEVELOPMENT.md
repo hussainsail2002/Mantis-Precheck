@@ -55,9 +55,9 @@ lengths in mm, measured inside the silo:
   "cylinder_height_mm": 990.6,
   "cone_height_mm": 355.6,
   "outlet_diameter_mm": 242.55,
-  "reserve_height_mm": 50.0,
+  "reserve_height_mm": 0.0,
   "safety_margin_pct": 10.0,
-  "purge_kg": 0.5
+  "purge_kg": 0.0
 }
 ```
 
@@ -73,7 +73,7 @@ lengths in mm, measured inside the silo:
 
 Keys left out keep their default. If the file cannot be read, the app uses
 the defaults and shows the error at the top right. The defaults are the
-Vitruvian silo measured on 2026-12-01: 53 in tall overall, 39 in cylinder on
+Vitruvian silo measured (outside) on 2026-12-01. It feeds down to the outlet, so the reserve is 0, and the load is the part mass plus 10 %: 53 in tall overall, 39 in cylinder on
 a 14 in cone, 76 in circumference at the cone-to-cylinder joint and 30 in at
 the outlet (diameter = circumference / π). About 348 L, or 195 kg at a bulk
 density of 0.56 g/cm³. The same values are the
