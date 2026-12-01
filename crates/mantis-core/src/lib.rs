@@ -385,7 +385,7 @@ mod tests {
         std::fs::write(&path, r#"{ "cylinder_diameter_mm": 900, "cone_height_mm": 500 }"#).unwrap();
         let (s, err) = Silo::load_or_create(&path);
         assert!(err.is_none());
-        assert_eq!((s.cylinder_diameter_mm, s.cone_height_mm, s.cylinder_height_mm), (900.0, 500.0, 800.0));
+        assert_eq!((s.cylinder_diameter_mm, s.cone_height_mm, s.cylinder_height_mm), (900.0, 500.0, Silo::default().cylinder_height_mm));
         // A broken file falls back to the defaults and says why.
         std::fs::write(&path, "{ not json").unwrap();
         let (s, err) = Silo::load_or_create(&path);

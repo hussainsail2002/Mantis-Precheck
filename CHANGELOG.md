@@ -4,7 +4,7 @@
 
 - **Material in silo** card, bottom right: the least material (kg) to have in the silo before starting, from the printed volume (print path × bead width × bead height) and the material density. Includes a safety margin, a purge allowance and the reserve that stays in the bottom of the silo. Shows the part mass, printed volume and how full the silo will be; turns red with a top-up amount if the print needs more than the silo holds. New check: silo capacity.
 - Materials now hold a **density** and a **bulk density** (pellets in the silo; blank = half the density). New materials ask for the density. PPGF is 1.12 g/cm³. Both can be changed on the left panel.
-- Silo shape (inverted cone + cylinder) is a machine setting in `silo.json` in the config folder. It is not shown in the app; see docs/DEVELOPMENT.md.
+- Silo shape (inverted cone + cylinder) is a machine setting in `silo.json` in the config folder. Defaults are the measured Vitruvian silo: Ø614 mm × 991 mm cylinder on a 356 mm cone with a Ø243 mm outlet (348 L). It is not shown in the app; see docs/DEVELOPMENT.md.
 - Command line: `--density`, `--bulk-density`, `--silo` and a LOAD IN SILO line.
 - Material sheets from 1.0 open as before; PPGF gets the built-in density.
 - **Editable print speed**: *Edit* on the print speed card sets your own speed. Extruder speed, layer times and total time follow it (no re-slicing). Shows the automatic speed for comparison; warns if outside machine limits or if the smallest layer gets less than the target layer time. *Use automatic* goes back.

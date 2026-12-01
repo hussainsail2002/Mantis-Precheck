@@ -51,10 +51,10 @@ lengths in mm, measured inside the silo:
 
 ```json
 {
-  "cylinder_diameter_mm": 600.0,
-  "cylinder_height_mm": 800.0,
-  "cone_height_mm": 400.0,
-  "outlet_diameter_mm": 100.0,
+  "cylinder_diameter_mm": 614.47,
+  "cylinder_height_mm": 990.6,
+  "cone_height_mm": 355.6,
+  "outlet_diameter_mm": 242.55,
   "reserve_height_mm": 50.0,
   "safety_margin_pct": 10.0,
   "purge_kg": 0.5
@@ -72,8 +72,11 @@ lengths in mm, measured inside the silo:
 | `purge_kg` | Fixed allowance for purging and start-up |
 
 Keys left out keep their default. If the file cannot be read, the app uses
-the defaults and shows the error at the top right. The defaults are generic
-placeholders: replace them with the measured silo. The same values are the
+the defaults and shows the error at the top right. The defaults are the
+Vitruvian silo measured on 2026-12-01: 53 in tall overall, 39 in cylinder on
+a 14 in cone, 76 in circumference at the cone-to-cylinder joint and 30 in at
+the outlet (diameter = circumference / π). About 348 L, or 195 kg at a bulk
+density of 0.56 g/cm³. The same values are the
 `Default` for `Silo` in `crates/mantis-core/src/silo.rs`, which new installs
 get: change them there to ship the real silo to everyone.
 
