@@ -512,4 +512,21 @@ mod tests {
         let b = warp_map(&plan, &WarpSettings::default(), 1.3).unwrap();
         assert!(b.max_risk > a.max_risk);
     }
+
+    #[test]
+    fn what_worked_at_your_own_print_speed() {
+        // Operator ran 30 mm/s (not the planned speed) with extruder 18.
+        let base = temp_lib("worked").load("PPGF").unwrap().profile;
+        let mut prof = base.clone();
+        let n = prof.points.len();
+        prof.add_field_result(30.0, 7.0, 3.0, 18.0, "ran faster");
+        let p = &prof.points[n];
+        assert_eq!((p.print_speed_mm_s, p.extruder_speed), (30.0, 18.0));
+        assert!(close(p.flow_mm3_s, 630.0, 1e-9));
+        assert_eq!(p.source, extruder::PointSource::Field);
+        // The fitted line moves toward the new point at that flow.
+        let before = base.suggest(630.0).unwrap().extruder_speed;
+        let after = prof.suggest(630.0).unwrap().extruder_speed;
+        assert!((after - 18.0).abs() < (before - 18.0).abs());
+    }
 }

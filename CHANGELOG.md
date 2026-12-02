@@ -9,8 +9,9 @@
 - Material sheets from 1.0 open as before; PPGF gets the built-in density.
 - **Editable print speed**: *Edit* on the print speed card sets your own speed. Extruder speed, layer times and total time follow it (no re-slicing). Shows the automatic speed for comparison; warns if outside machine limits or if the smallest layer gets less than the target layer time. *Use automatic* goes back.
 - **Warp risk and hold-down tabs**: the base layers (default first 30 mm) are coloured green to red by how likely they are to lift, from distance to the footprint centre (per island, across-bead weighted), outside corners and free ends. Red pins show suggested tab positions (riskiest points first, then no edge longer than the max spacing, default 400 mm). Results show Low/Medium/High and the tab count. *Did the base lift?* adjusts a per-material warp factor (saved in the material sheet).
-- **Remove model** button.
-- The import button is highlighted (filled, pulsing) until a model is loaded.
+- **Remove model** button (red outline) under the import button and in the top bar next to the part name.
+- The import button is always the filled blue main button, and pulses until a part is loaded.
+- **What worked** now takes both the print speed and the extruder speed you ran (print speed blank = the results speed); the flow is worked out from your print speed.
 - Command line: `--speed` (manual speed) and a WARP RISK line with tab positions. App: `--speed` start option.
 
 ## 1.0.0 (2026-11-28)

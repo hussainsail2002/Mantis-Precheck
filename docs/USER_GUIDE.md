@@ -22,13 +22,13 @@ No installer? The portable `mantis-precheck.exe` runs on its own as well.
 
 ### Left panel: inputs
 
-1. **Model**: *Import .step / .stp / .stl…* (the blue button when the app opens), or drop the file onto the window. *Demo part* loads a test column. *Remove model* clears the model and its results.
+1. **Model**: *Import part (STEP / STL)…* (the blue button; it pulses until a part is loaded), or drop the file onto the window. *Demo part* loads a test column. *Remove model* (red outline, under the import button and in the top bar next to the part name) clears the part and its results.
    Choose **Solid** (the bead runs inside the model, offset by half the bead width) or **Surface** (the bead is centred on the surface line).
 2. **Bead**: width and height in mm. Bead height = layer height.
 3. **Layer time**: the target for the smallest layer. Default 1.5 min.
 4. **Material**: pick from the list. Its extruder data and density load automatically. **Density** is the solid density (g/cm³) and sets the part mass. **Bulk density** is how heavy the loose pellets are in the silo; tick *auto* to use half the density, or untick it and enter a measured value. **New material…** creates one (see Materials below). **View line** opens the calibration window.
 5. **Inspect layer**: choose the layer highlighted in the 3D view. The Up and Down arrow keys also work. *Jump to smallest layer* shows the layer that sets the speed.
-6. **After printing: what worked?**: enter the extruder speed that actually worked (and a note if you like), then *Save and refine line*. It is saved to the selected material.
+6. **After printing: what worked?**: enter the **print speed** and the **extruder speed** you actually ran (and a note if you like), then *Save and refine line*. If you changed both on the machine, enter both. Leave the print speed blank to use the speed in the results. The flow is worked out from your print speed and the bead size, and the result is saved to the selected material.
    **Did the base lift?** *No*, *A little* or *Badly* adjusts the material's warp factor, so future warp maps for that material show more (or less) risk.
 
 **Machine limits & advanced** (at the bottom of the left panel):

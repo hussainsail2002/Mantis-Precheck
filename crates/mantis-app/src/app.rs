@@ -76,6 +76,7 @@ pub struct App {
     confirm_delete: bool,
     confirm_clear: bool,
     worked_text: String,
+    worked_speed_text: String,
     worked_note: String,
 
     cam: Camera,
@@ -136,6 +137,7 @@ impl App {
             confirm_delete: false,
             confirm_clear: false,
             worked_text: String::new(),
+            worked_speed_text: String::new(),
             worked_note: String::new(),
             cam: Camera::iso(),
             view: ViewOptions { show_model: true, show_layers: true, show_warp: true },
@@ -512,6 +514,9 @@ impl App {
             if let Some(d) = &self.display {
                 let s = (d.max.x - d.min.x, d.max.y - d.min.y, d.max.z - d.min.z);
                 ui.label(mono(format!("{} · {:.0} × {:.0} × {:.0} mm", self.model_name, s.0, s.1, s.2), 13.0).color(theme::MUTED));
+                if remove_button(ui).clicked() {
+                    self.remove_model();
+                }
             }
             if self.loading || self.planning() {
                 ui.spinner();
@@ -538,17 +543,18 @@ impl App {
         ui.horizontal(|ui| {
             // Before a model is loaded the import button is filled and
             // pulses, so a new user sees where to start.
+            // The import button is always the main (filled) button.
             let fresh = self.mesh.is_none() && !self.loading;
-            let import = if fresh {
+            let stroke = if fresh {
                 let t = ui.input(|i| i.time) as f32;
                 let glow = 0.5 + 0.5 * (t * 3.0).sin();
                 ui.ctx().request_repaint_after(std::time::Duration::from_millis(33));
-                egui::Button::new(RichText::new("Import .step / .stp / .stl…").strong().color(Color32::WHITE))
-                    .fill(theme::ACCENT)
-                    .stroke(egui::Stroke::new(1.5 + 2.5 * glow, theme::ACCENT.gamma_multiply(0.25 + 0.5 * glow)))
+                egui::Stroke::new(1.5 + 2.5 * glow, theme::ACCENT.gamma_multiply(0.25 + 0.5 * glow))
             } else {
-                egui::Button::new("Import .step / .stp / .stl…")
+                egui::Stroke::new(1.0, theme::ACCENT)
             };
+            let label = if fresh { "Import part (STEP / STL)…" } else { "Import another part…" };
+            let import = egui::Button::new(RichText::new(label).strong().color(Color32::WHITE)).fill(theme::ACCENT).stroke(stroke);
             let r = ui.add_sized([ui.available_width() * 0.62, 34.0], import);
             if fresh {
                 r.clone().on_hover_text("Start here: open your CAD file");
@@ -572,7 +578,7 @@ impl App {
             ui.horizontal(|ui| {
                 ui.label(mono(&self.model_name, 12.5).color(theme::MUTED));
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    if ui.button("Remove model").on_hover_text("Clear the model and its results").clicked() {
+                    if remove_button(ui).clicked() {
                         self.remove_model();
                     }
                 });
@@ -737,18 +743,39 @@ impl App {
         section(ui, "6 · AFTER PRINTING: WHAT WORKED?");
         let can_record = self.plan.as_ref().map(|p| p.print_speed_mm_s > 0.0).unwrap_or(false) && self.material.is_some();
         ui.add_enabled_ui(can_record, |ui| {
-            ui.label("Extruder speed that worked");
-            let hint = self.suggestion().map(|s| format!("{:.2}", s.extruder_speed)).unwrap_or_default();
-            ui.add(egui::TextEdit::singleline(&mut self.worked_text).hint_text(hint).desired_width(ui.available_width() - 8.0));
+            // Both values as run on the machine. A blank print speed means
+            // the speed shown in the results.
+            let plan_speed = self.plan.as_ref().map(|p| p.print_speed_mm_s).unwrap_or(0.0);
+            let ext_hint = self.suggestion().map(|s| format!("{:.2}", s.extruder_speed)).unwrap_or_default();
+            let w = (ui.available_width() - 130.0).max(80.0);
+            egui::Grid::new("worked").num_columns(2).spacing([10.0, 6.0]).show(ui, |ui| {
+                ui.label("Print speed (mm/s)");
+                ui.add(egui::TextEdit::singleline(&mut self.worked_speed_text).hint_text(format!("{plan_speed:.2}")).desired_width(w));
+                ui.end_row();
+                ui.label("Extruder speed");
+                ui.add(egui::TextEdit::singleline(&mut self.worked_text).hint_text(ext_hint).desired_width(w));
+                ui.end_row();
+            });
             ui.add(egui::TextEdit::singleline(&mut self.worked_note).hint_text("Note (optional)").desired_width(ui.available_width() - 8.0));
-            let value = self.worked_text.trim().parse::<f64>().ok();
-            if ui.add_enabled(value.is_some(), egui::Button::new(RichText::new("Save and refine line").strong()).min_size(egui::vec2(ui.available_width() - 8.0, 34.0))).clicked()
-                && let (Some(v), Some(plan), Some(m)) = (value, &self.plan, &mut self.material)
+            let speed = if self.worked_speed_text.trim().is_empty() { Some(plan_speed) } else { parse_num(&self.worked_speed_text).filter(|v| *v > 0.0) };
+            let value = parse_num(&self.worked_text);
+            match speed {
+                Some(v) => {
+                    let flow = v * self.settings.bead_width_mm * self.settings.bead_height_mm;
+                    ui.label(muted(format!("Saves as {v:.2} mm/s, flow {flow:.0} mm³/s. Leave print speed blank to use the results speed.")));
+                }
+                None => {
+                    ui.label(RichText::new("Print speed must be a number above 0").size(12.5).color(theme::ERR));
+                }
+            }
+            if ui.add_enabled(value.is_some() && speed.is_some(), egui::Button::new(RichText::new("Save and refine line").strong()).min_size(egui::vec2(ui.available_width() - 8.0, 34.0))).clicked()
+                && let (Some(v), Some(sp), Some(m)) = (value, speed, &mut self.material)
             {
-                m.profile.add_field_result(plan.print_speed_mm_s, self.settings.bead_width_mm, self.settings.bead_height_mm, v, self.worked_note.trim());
-                self.status = Some((format!("Saved to {}: {:.2} mm/s → extruder {v}", m.name, plan.print_speed_mm_s), false));
+                m.profile.add_field_result(sp, self.settings.bead_width_mm, self.settings.bead_height_mm, v, self.worked_note.trim());
+                self.status = Some((format!("Saved to {}: {sp:.2} mm/s → extruder {v}", m.name), false));
                 self.material_dirty = true;
                 self.worked_text.clear();
+                self.worked_speed_text.clear();
                 self.worked_note.clear();
                 self.needs_save = true;
             }
@@ -1560,6 +1587,12 @@ fn legend(ui: &mut egui::Ui, color: Color32, dashed: bool, text: &str) {
 fn fmt_num(v: f64) -> String {
     let s = format!("{v:.2}");
     s.trim_end_matches('0').trim_end_matches('.').to_string()
+}
+
+/// "Remove model" button: red outline so it is easy to find.
+fn remove_button(ui: &mut egui::Ui) -> egui::Response {
+    ui.add(egui::Button::new(RichText::new("Remove model").color(theme::ERR)).stroke(egui::Stroke::new(1.0, theme::ERR)))
+        .on_hover_text("Clear the imported part and its results")
 }
 
 fn parse_num(t: &str) -> Option<f64> {
