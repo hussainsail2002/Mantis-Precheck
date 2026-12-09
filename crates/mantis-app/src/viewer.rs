@@ -88,10 +88,11 @@ pub struct ViewOptions {
     pub show_warp: bool,
 }
 
-/// Warp risk 0..1 as green → yellow → red.
+/// Warp risk 0..1 as green → amber → red (the theme's OK, warning and
+/// accent colours).
 pub fn risk_color(r: f64) -> Color32 {
     let r = r.clamp(0.0, 1.0) as f32;
-    let (g, y, red) = ([0x2E, 0x9E, 0x5B], [0xE8, 0xB0, 0x0C], [0xD7, 0x26, 0x1E]);
+    let (g, y, red) = ([0x5C, 0xC0, 0x8A], [0xF5, 0xA6, 0x23], [0xFF, 0x3B, 0x44]);
     let mix = |a: [u8; 3], b: [u8; 3], t: f32| {
         Color32::from_rgb(
             (a[0] as f32 + (b[0] as f32 - a[0] as f32) * t) as u8,
@@ -141,8 +142,9 @@ pub fn show(
     let size = ui.available_size();
     let (resp, painter) = ui.allocate_painter(size, Sense::click_and_drag());
     let rect = resp.rect;
-    painter.rect_filled(rect, 10.0, theme::VIEWER);
-    painter.rect_stroke(rect, 10.0, Stroke::new(1.0, theme::BORDER), egui::StrokeKind::Inside);
+    painter.rect_filled(rect, 6.0, theme::VIEWER);
+    glow(&painter, rect);
+    painter.rect_stroke(rect, 6.0, Stroke::new(1.0, theme::BORDER), egui::StrokeKind::Inside);
 
     // ---- input ----
     if resp.dragged_by(egui::PointerButton::Primary) {
@@ -234,7 +236,7 @@ pub fn show(
             // Start point (seam).
             if let Some(first) = l.path.moves.first().and_then(|m| m.points.first()) {
                 let p = pr.pt(first.x, first.y, l.z_mm);
-                painter.circle(p, 5.0, theme::TEXT, Stroke::new(2.0, Color32::WHITE));
+                painter.circle(p, 5.0, theme::TEXT, Stroke::new(2.0, theme::VIEWER));
             }
         }
         // Tab pins: a short post from the bed with a red head.
@@ -246,15 +248,23 @@ pub fn show(
                 let foot = pr.pt(t.p.x, t.p.y, bed);
                 let head = foot - vec2(0.0, 18.0);
                 painter.line_segment([foot, head], Stroke::new(2.0, theme::TEXT));
-                painter.circle(head, 6.5, theme::ERR, Stroke::new(2.0, Color32::WHITE));
+                painter.circle(head, 6.5, theme::ACCENT, Stroke::new(2.0, theme::TEXT));
             }
         }
     }
 
     // ---- warp legend (top left) ----
     if opts.show_warp && warp.is_some() {
-        let o = rect.left_top() + vec2(14.0, 14.0);
-        let font = egui::FontId::proportional(12.0);
+        let o = rect.left_top() + vec2(22.0, 20.0);
+        let font = egui::FontId::proportional(13.0);
+        // Backdrop so the legend reads over the model.
+        painter.rect(
+            Rect::from_min_size(o - vec2(10.0, 8.0), vec2(300.0, 30.0)),
+            4.0,
+            theme::PANEL.gamma_multiply(0.92),
+            Stroke::new(1.0, theme::BORDER),
+            egui::StrokeKind::Inside,
+        );
         let t = painter.text(o, egui::Align2::LEFT_TOP, "Warp risk:  safe", font.clone(), theme::MUTED);
         let bar = Rect::from_min_size(pos2(t.right() + 6.0, o.y + 3.0), vec2(70.0, 9.0));
         let n = 24;
@@ -265,8 +275,8 @@ pub fn show(
         }
         let t2 = painter.text(pos2(bar.right() + 6.0, o.y), egui::Align2::LEFT_TOP, "lifts first", font.clone(), theme::MUTED);
         let c = pos2(t2.right() + 16.0, o.y + 7.0);
-        painter.circle(c, 5.5, theme::ERR, Stroke::new(1.5, Color32::WHITE));
-        painter.text(pos2(c.x + 9.0, o.y), egui::Align2::LEFT_TOP, "Tab", font, theme::MUTED);
+        painter.circle(c, 5.5, theme::ACCENT, Stroke::new(1.5, theme::TEXT));
+        painter.text(pos2(c.x + 12.0, o.y), egui::Align2::LEFT_TOP, "Tab", font, theme::MUTED);
     }
 
     // ---- axis triad + hint ----
@@ -278,6 +288,25 @@ pub fn show(
         egui::FontId::proportional(12.0),
         theme::MUTED,
     );
+}
+
+/// Faint red glow in the middle of the viewer, fading to black at the edges.
+fn glow(painter: &egui::Painter, rect: Rect) {
+    let mut m = egui::Mesh::default();
+    let c = rect.center() + vec2(0.0, rect.height() * 0.05);
+    m.colored_vertex(c, Color32::from_rgb(0x23, 0x1A, 0x1B));
+    let n = 48;
+    let (rx, ry) = (rect.width() * 0.6, rect.height() * 0.6);
+    for i in 0..n {
+        let a = i as f32 / n as f32 * std::f32::consts::TAU;
+        let p = c + vec2(a.cos() * rx, a.sin() * ry);
+        let p = pos2(p.x.clamp(rect.left() + 1.0, rect.right() - 1.0), p.y.clamp(rect.top() + 1.0, rect.bottom() - 1.0));
+        m.colored_vertex(p, theme::VIEWER);
+    }
+    for i in 0..n as u32 {
+        m.add_triangle(0, 1 + i, 1 + (i + 1) % n as u32);
+    }
+    painter.add(Shape::mesh(m));
 }
 
 fn draw_grid(painter: &egui::Painter, pr: &Proj, dm: &DisplayMesh) {

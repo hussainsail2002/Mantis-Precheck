@@ -38,7 +38,7 @@ On Linux the app needs the usual X11/Wayland and OpenGL libraries (Mesa).
 | `viewer.rs` | 3D view (orthographic, painter-based) |
 | `worker.rs` | Background thread for loading and slicing |
 | `persist.rs` | Settings file and default folders |
-| `theme.rs` | Colours and widget styling |
+| `theme.rs` | Night shift theme: colours, bundled Barlow fonts (`assets/fonts`), widget styling |
 | `build.rs` | Embeds icon and version details in the Windows .exe |
 
 ## Silo dimensions (machine setting, hidden from users)

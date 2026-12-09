@@ -4,6 +4,10 @@ Mantis Pre-Check is built with these open-source Rust libraries (crates). Each k
 
 Generated from Cargo.lock for the Windows build. Main libraries: egui/eframe (GUI, MIT OR Apache-2.0), egui_plot (plots, MIT OR Apache-2.0), truck (STEP/CAD kernel, Apache-2.0), calamine (spreadsheets, MIT), rfd (file dialogs, MIT).
 
+## Fonts
+
+- Barlow and Barlow Semi Condensed, Copyright 2017 The Barlow Project Authors (https://github.com/jpt/barlow). SIL Open Font License 1.1; the licence text is in `assets/fonts/OFL.txt`. Bundled unmodified in the app.
+
 ## Notes
 
 - `option-ext` (used by `directories`) is MPL-2.0. It is used unmodified; its source is available on crates.io. MPL-2.0 allows use in proprietary software.

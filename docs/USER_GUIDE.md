@@ -22,7 +22,7 @@ No installer? The portable `mantis-precheck.exe` runs on its own as well.
 
 ### Left panel: inputs
 
-1. **Model**: *Import part (STEP / STL)…* (the blue button; it pulses until a part is loaded), or drop the file onto the window. *Demo part* loads a test column. *Remove model* (red outline, under the import button and in the top bar next to the part name) clears the part and its results.
+1. **Model**: *Import part (STEP / STL)…* (the red button; its outline pulses until a part is loaded), or drop the file onto the window. *Demo part* loads a test column. *Remove model* (grey outline, under the import button and in the top bar next to the part name) clears the part and its results.
    Choose **Solid** (the bead runs inside the model, offset by half the bead width) or **Surface** (the bead is centred on the surface line).
 2. **Bead**: width and height in mm. Bead height = layer height.
 3. **Layer time**: the target for the smallest layer. Default 1.5 min.
@@ -43,15 +43,15 @@ No installer? The portable `mantis-precheck.exe` runs on its own as well.
 ### Centre: 3D view
 
 - Drag to rotate, right-drag to pan, scroll to zoom, double-click to re-centre. *Iso*, *Front*, *Top* and *Fit* set the view.
-- The selected layer is blue. Travel (non-print) moves are dashed orange. The dot is where the layer starts.
+- The selected layer is red. Travel (non-print) moves are dashed cyan. The dot is where the layer starts.
 - Warnings appear under the view, for example when a layer has holes or separate parts that need travel moves.
-- **Warp risk** (tick box above the view): the base layers are coloured green (safe) to red (lifts first), and red pins show where to screw hold-down tabs.
+- **Warp risk** (tick box above the view): the base layers are coloured green (safe) through amber to red (lifts first), and red pins show where to screw hold-down tabs.
 
 ![Travel moves between two towers](images/travel_moves.png)
 
 ### Right panel: results
 
-- **Print speed**: one speed for all layers, in mm/s and mm/min, plus the travel speed. Click *Edit* to type in a speed you know works and press Enter or *Apply*. The extruder speed, layer times and total print time all follow your speed, and the card shows what the automatic speed would be. *Use automatic* goes back.
+- **Print speed**: one speed for all layers, in mm/s and mm/min, plus the travel speed. Click *Edit print speed* to type in a speed you know works and press Enter or *Apply*. The extruder speed, layer times and total print time all follow your speed, and the card shows what the automatic speed would be. *Use automatic* goes back.
 - **Extruder speed**: from the selected material's line, with a ± range. A note appears if the flow is outside the material's data.
 - **Layer time** range and **total print** time.
 - **Smallest cross-section**: the layer that sets the speed.
@@ -118,7 +118,7 @@ Open it with **View line** or **Extruder calibration…** (top right).
 
 ![Calibration window](images/calibration.png)
 
-- The plot shows the current line (blue), the line from base data only (dashed), measured or inherited rows (grey) and print results (orange diamonds).
+- The plot shows the current line (red), the line from base data only (dashed), measured or inherited rows (grey) and print results (cyan diamonds).
 - The table lists every row, newest print results first. *Remove* deletes one row.
 - *Clear print results* removes all print results for this material (asks first).
 - *Add measured rows from a sheet…* adds rows from an .xlsx, .xls, .ods or .csv file. The header row needs columns whose names include *speed*, *width*, *height* and *extruder*. Title rows and blank rows are fine.

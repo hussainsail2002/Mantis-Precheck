@@ -1,5 +1,5 @@
 use crate::persist::{self, Saved};
-use crate::theme::{self, card, check_row, mono, muted, section};
+use crate::theme::{self, card, check_row, heading, muted, num, section};
 use crate::viewer::{self, Camera, DisplayMesh, ViewOptions};
 use crate::worker::{Job, Msg, Worker};
 use eframe::egui::{self, Color32, RichText};
@@ -96,6 +96,10 @@ pub struct App {
 impl App {
     pub fn new(cc: &eframe::CreationContext<'_>, opts: StartOptions) -> Self {
         theme::apply(&cc.egui_ctx);
+        // Testing aid: MANTIS_ZOOM=1.5 mimics Windows display scaling.
+        if let Some(z) = std::env::var("MANTIS_ZOOM").ok().and_then(|v| v.parse::<f32>().ok()) {
+            cc.egui_ctx.set_zoom_factor(z);
+        }
         let saved = persist::load();
         let materials_dir = saved.materials_dir.clone().or_else(persist::default_materials_dir);
         let wanted_material = opts.material.clone().or(saved.material.clone());
@@ -508,12 +512,13 @@ impl App {
 
     fn header(&mut self, ui: &mut egui::Ui) {
         ui.horizontal(|ui| {
-            ui.label(RichText::new("MANTIS").strong().size(16.0));
-            ui.label(RichText::new("PRE-CHECK").strong().size(16.0).color(theme::ACCENT));
-            ui.add_space(12.0);
+            logo_mark(ui);
+            ui.label(RichText::new("Mantis Pre-Check").family(theme::title()).size(21.0));
+            ui.add_space(14.0);
             if let Some(d) = &self.display {
                 let s = (d.max.x - d.min.x, d.max.y - d.min.y, d.max.z - d.min.z);
-                ui.label(mono(format!("{} · {:.0} × {:.0} × {:.0} mm", self.model_name, s.0, s.1, s.2), 13.0).color(theme::MUTED));
+                ui.label(RichText::new(&self.model_name).family(theme::semibold()).size(14.0));
+                ui.label(num(format!("{:.0} × {:.0} × {:.0} mm", s.0, s.1, s.2), 14.0).color(theme::MUTED));
                 if remove_button(ui).clicked() {
                     self.remove_model();
                 }
@@ -531,7 +536,7 @@ impl App {
                 }
                 if let Some((msg, err)) = &self.status {
                     let c = if *err { theme::ERR } else { theme::MUTED };
-                    ui.label(RichText::new(msg).size(12.5).color(c));
+                    ui.add(egui::Label::new(RichText::new(msg).size(12.5).color(c)).truncate());
                 }
             });
         });
@@ -539,7 +544,7 @@ impl App {
 
     fn inputs(&mut self, ui: &mut egui::Ui) {
         // 1. MODEL
-        section(ui, "1 · MODEL");
+        section(ui, "1  Model");
         ui.horizontal(|ui| {
             // Before a model is loaded the import button is filled and
             // pulses, so a new user sees where to start.
@@ -549,20 +554,22 @@ impl App {
                 let t = ui.input(|i| i.time) as f32;
                 let glow = 0.5 + 0.5 * (t * 3.0).sin();
                 ui.ctx().request_repaint_after(std::time::Duration::from_millis(33));
-                egui::Stroke::new(1.5 + 2.5 * glow, theme::ACCENT.gamma_multiply(0.25 + 0.5 * glow))
+                // Colour only: a changing stroke width would change the
+                // button size every frame and make the panel jitter.
+                egui::Stroke::new(3.0, theme::ACCENT_HI.gamma_multiply(0.2 + 0.8 * glow))
             } else {
-                egui::Stroke::new(1.0, theme::ACCENT)
+                egui::Stroke::new(3.0, Color32::TRANSPARENT)
             };
             let label = if fresh { "Import part (STEP / STL)…" } else { "Import another part…" };
-            let import = egui::Button::new(RichText::new(label).strong().color(Color32::WHITE)).fill(theme::ACCENT).stroke(stroke);
-            let r = ui.add_sized([ui.available_width() * 0.62, 34.0], import);
+            let import = egui::Button::new(RichText::new(label).strong().color(Color32::WHITE)).fill(theme::BUTTON).stroke(stroke);
+            let r = ui.add_sized([ui.available_width() * 0.62, 40.0], import);
             if fresh {
                 r.clone().on_hover_text("Start here: open your CAD file");
             }
             if r.clicked() {
                 self.pick_model();
             }
-            if ui.add_sized([ui.available_width(), 34.0], egui::Button::new("Demo part")).clicked() {
+            if ui.add_sized([ui.available_width(), 40.0], egui::Button::new("Demo part")).clicked() {
                 self.open_demo();
             }
         });
@@ -575,12 +582,15 @@ impl App {
             }
         }
         if self.mesh.is_some() {
+            // A right-to-left layout straight in a vertical panel takes all
+            // the remaining height, so keep it inside a horizontal row.
             ui.horizontal(|ui| {
-                ui.label(mono(&self.model_name, 12.5).color(theme::MUTED));
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     if remove_button(ui).clicked() {
                         self.remove_model();
                     }
+                    ui.add(egui::Label::new(RichText::new(&self.model_name).size(13.5).color(theme::MUTED)).truncate())
+                        .on_hover_text(&self.model_name);
                 });
             });
         } else {
@@ -602,7 +612,7 @@ impl App {
         }));
 
         // 2. BEAD
-        section(ui, "2 · BEAD");
+        section(ui, "2  Bead");
         egui::Grid::new("bead").num_columns(2).spacing([10.0, 8.0]).show(ui, |ui| {
             ui.label("Bead width");
             ui.add(egui::DragValue::new(&mut self.settings.bead_width_mm).range(0.5..=500.0).speed(0.1).suffix(" mm").max_decimals(2));
@@ -614,7 +624,7 @@ impl App {
         ui.label(muted("Bead height = layer height."));
 
         // 3. LAYER TIME
-        section(ui, "3 · LAYER TIME");
+        section(ui, "3  Layer time");
         let mut minutes = self.settings.target_layer_time_s / 60.0;
         ui.spacing_mut().slider_width = ui.available_width() - 90.0;
         ui.add(egui::Slider::new(&mut minutes, 0.5..=5.0).step_by(0.1).suffix(" min").fixed_decimals(1));
@@ -629,7 +639,7 @@ impl App {
         }
 
         // 4. MATERIAL
-        section(ui, "4 · MATERIAL");
+        section(ui, "4  Material");
         let current = self.material.as_ref().map(|m| m.name.clone()).unwrap_or_default();
         let mut pick: Option<String> = None;
         egui::ComboBox::from_id_salt("material")
@@ -711,7 +721,7 @@ impl App {
         });
 
         // 5. INSPECT LAYER
-        section(ui, "5 · INSPECT LAYER");
+        section(ui, "5  Inspect layer");
         if let Some(plan) = &self.plan {
             let n = plan.layers.len();
             if n > 0 {
@@ -740,7 +750,7 @@ impl App {
         // 6. WHAT WORKED
         ui.add_space(4.0);
         ui.separator();
-        section(ui, "6 · AFTER PRINTING: WHAT WORKED?");
+        section(ui, "6  After the print: what worked?");
         let can_record = self.plan.as_ref().map(|p| p.print_speed_mm_s > 0.0).unwrap_or(false) && self.material.is_some();
         ui.add_enabled_ui(can_record, |ui| {
             // Both values as run on the machine. A blank print speed means
@@ -859,7 +869,7 @@ impl App {
             ui.add_space(4.0);
             ui.label("Materials folder");
             if let Some(lib) = &self.library {
-                ui.label(mono(lib.dir.display().to_string(), 11.5).color(theme::MUTED));
+                ui.label(num(lib.dir.display().to_string(), 11.5).color(theme::MUTED));
             }
             ui.horizontal(|ui| {
                 if ui.button("Open folder").clicked()
@@ -878,64 +888,101 @@ impl App {
         });
     }
 
-    /// Print speed: automatic, or typed in by the user. Everything else
-    /// (extruder speed, layer times, total time) follows the shown speed.
-    fn speed_card(&mut self, ui: &mut egui::Ui) {
+    /// "Set on the machine": print speed (automatic, or typed in by the
+    /// user) and extruder speed side by side, the two numbers the operator
+    /// copies. Everything else follows the shown print speed.
+    fn machine_numbers(&mut self, ui: &mut egui::Ui) {
         let Some(plan) = &self.plan else { return };
-        let (v, travel) = (plan.print_speed_mm_s, plan.travel_speed_mm_s);
+        let (v, travel, flow) = (plan.print_speed_mm_s, plan.travel_speed_mm_s, plan.flow_mm3_s);
         let auto = self.auto_plan.as_ref().map(|p| p.print_speed_mm_s).unwrap_or(v);
         let manual = self.manual_speed.is_some();
+        let sug = self.suggestion();
         let mut action: Option<Option<f64>> = None;
         let mut start_edit = false;
         if manual && self.speed_text.is_empty() {
             self.speed_text = format!("{v:.2}");
         }
-        card(ui, |ui| {
-            ui.horizontal(|ui| {
-                ui.label(muted(if manual { "Print speed · set by you" } else { "Print speed (all layers)" }));
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    if manual {
-                        if ui.small_button("Use automatic").on_hover_text(format!("Back to {auto:.2} mm/s from the smallest layer")).clicked() {
-                            action = Some(None);
+        let editing = self.editing_speed || manual;
+
+        // Two tiles joined by a hairline, as in the mockup.
+        egui::Frame::new().fill(theme::BORDER).corner_radius(6).inner_margin(egui::Margin::same(1)).show(ui, |ui| {
+            ui.spacing_mut().item_spacing.x = 1.0;
+            ui.columns(2, |c| {
+                tile(&mut c[0], |ui| {
+                    ui.label(muted(if manual { "Print speed · yours" } else { "Print speed" }));
+                    if editing {
+                        let r = ui.add(
+                            egui::TextEdit::singleline(&mut self.speed_text)
+                                .font(egui::FontId::new(34.0, theme::title()))
+                                .text_color(theme::ACCENT)
+                                .desired_width(ui.available_width()),
+                        );
+                        if self.editing_speed && !r.has_focus() && !r.lost_focus() && self.speed_text == format!("{v:.2}") {
+                            r.request_focus();
                         }
-                    } else if !self.editing_speed && ui.small_button("Edit").on_hover_text("Type in a print speed you know works").clicked() {
-                        start_edit = true;
+                        let enter = r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+                        if (enter || (r.lost_focus() && !self.editing_speed))
+                            && let Some(n) = parse_num(&self.speed_text)
+                            && n > 0.0
+                        {
+                            action = Some(Some(n));
+                        }
+                    } else {
+                        ui.label(num(format!("{v:.2}"), 46.0).color(theme::ACCENT));
+                    }
+                    ui.label(muted("mm/s"));
+                });
+                tile(&mut c[1], |ui| {
+                    ui.label(muted("Extruder speed"));
+                    match &sug {
+                        Some(s) => {
+                            ui.label(num(format!("{:.2}", s.extruder_speed), 46.0));
+                            ui.label(muted(format!("± {:.2}", s.uncertainty)));
+                        }
+                        None => {
+                            ui.label(num("--", 46.0).color(theme::MUTED));
+                            ui.label(muted("Pick a material"));
+                        }
                     }
                 });
             });
-            if self.editing_speed || manual {
-                ui.horizontal(|ui| {
-                    let r = ui.add(
-                        egui::TextEdit::singleline(&mut self.speed_text)
-                            .font(egui::FontId::monospace(30.0))
-                            .text_color(theme::ACCENT)
-                            .desired_width(150.0),
-                    );
-                    if self.editing_speed && !r.has_focus() && !r.lost_focus() && self.speed_text == format!("{v:.2}") {
-                        r.request_focus();
-                    }
-                    ui.label(muted("mm/s"));
-                    let enter = r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
-                    if (enter || ui.button("Apply").clicked() || (r.lost_focus() && !self.editing_speed))
-                        && let Some(n) = parse_num(&self.speed_text)
-                        && n > 0.0
-                    {
-                        action = Some(Some(n));
-                    }
-                    if self.editing_speed && ui.input(|i| i.key_pressed(egui::Key::Escape)) {
-                        self.editing_speed = false;
-                    }
-                });
-                if manual {
-                    ui.label(muted(format!("Automatic would be {auto:.2} mm/s ({}).", if v > auto { "you are faster" } else if v < auto { "you are slower" } else { "same" })));
+        });
+        if let Some(s) = &sug
+            && s.extrapolated
+        {
+            check_row(ui, theme::WARN_DOT, "Flow is outside this material's data range (extrapolated).");
+        }
+        ui.label(muted(format!(
+            "{:.0} mm/min. Travel at {:.2} mm/s. Flow {:.0} mm³/s = {:.2} × {} × {}.",
+            v * 60.0,
+            travel,
+            flow,
+            v,
+            fmt_num(self.settings.bead_width_mm),
+            fmt_num(self.settings.bead_height_mm)
+        )));
+        ui.horizontal(|ui| {
+            if self.editing_speed {
+                if ui.button("Apply").clicked()
+                    && let Some(n) = parse_num(&self.speed_text)
+                    && n > 0.0
+                {
+                    action = Some(Some(n));
                 }
-            } else {
-                ui.horizontal(|ui| {
-                    ui.label(mono(format!("{v:.2}"), 38.0).strong().color(theme::ACCENT));
-                    ui.label(muted("mm/s"));
-                });
+                if ui.link("Cancel").clicked() || ui.input(|i| i.key_pressed(egui::Key::Escape)) {
+                    self.editing_speed = false;
+                }
+            } else if manual {
+                if ui.link("Use automatic").on_hover_text("Back to the speed from the smallest layer").clicked() {
+                    action = Some(None);
+                }
+                ui.label(muted(format!(
+                    "Automatic: {auto:.2} mm/s ({})",
+                    if v > auto { "you are faster" } else if v < auto { "you are slower" } else { "same" }
+                )));
+            } else if ui.link("Edit print speed").on_hover_text("Type in a print speed you know works").clicked() {
+                start_edit = true;
             }
-            ui.label(muted(format!("{:.0} mm/min · travel {:.2} mm/s", v * 60.0, travel)));
         });
         if start_edit {
             self.editing_speed = true;
@@ -953,7 +1000,7 @@ impl App {
     }
 
     fn results(&mut self, ui: &mut egui::Ui) {
-        section(ui, "RECOMMENDED SETTINGS");
+        heading(ui, "Set on the machine");
         let Some(plan) = &self.plan else {
             ui.add_space(8.0);
             ui.label(muted("Results appear here after a model is loaded."));
@@ -963,57 +1010,40 @@ impl App {
             ui.label(RichText::new("Nothing to print: no layers found.").color(theme::ERR));
             return;
         }
-        self.speed_card(ui);
+        self.machine_numbers(ui);
         let Some(plan) = &self.plan else { return };
         let sug = self.suggestion();
-        card(ui, |ui| {
-            ui.label(muted("Extruder speed"));
-            match &sug {
-                Some(s) => {
-                    ui.horizontal(|ui| {
-                        ui.label(mono(format!("{:.2}", s.extruder_speed), 38.0).strong());
-                        ui.label(muted(format!("± {:.2}", s.uncertainty)));
-                    });
-                    if s.extrapolated {
-                        ui.label(RichText::new("Flow is outside this material's data range (extrapolated).").size(12.5).color(theme::WARN));
-                    }
-                }
-                None => {
-                    ui.label(mono("--", 38.0).color(theme::MUTED));
-                    ui.label(muted("Select a material to get this value."));
-                }
-            }
-            ui.label(muted(format!(
-                "flow {:.0} mm³/s = {:.2} × {} × {}",
-                plan.flow_mm3_s, plan.print_speed_mm_s, fmt_num(self.settings.bead_width_mm), fmt_num(self.settings.bead_height_mm)
-            )));
+        ui.add_space(2.0);
+        ui.separator();
+        egui::Grid::new("summary").num_columns(2).spacing([16.0, 8.0]).show(ui, |ui| {
+            let row = |ui: &mut egui::Ui, k: &str, v: String| {
+                ui.label(muted(k).size(14.0));
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    ui.label(RichText::new(v).family(theme::semibold()).size(14.5));
+                });
+                ui.end_row();
+            };
+            row(ui, "Layer time", format!("{:.1}–{:.1} min", plan.min_layer_time_s / 60.0, plan.max_layer_time_s / 60.0));
+            row(ui, "Total print", fmt_duration(plan.total_time_s));
+            row(ui, "Layers", format!("{} at {} mm", plan.layers.len(), fmt_num(self.settings.bead_height_mm)));
         });
-        ui.columns(2, |c| {
-            card(&mut c[0], |ui| {
-                ui.label(muted("Layer time"));
-                ui.label(mono(format!("{:.1}–{:.1} min", plan.min_layer_time_s / 60.0, plan.max_layer_time_s / 60.0), 15.0));
-            });
-            card(&mut c[1], |ui| {
-                ui.label(muted("Total print"));
-                ui.label(mono(fmt_duration(plan.total_time_s), 15.0));
-            });
-        });
+        ui.separator();
 
         let r = plan.reference_layer.unwrap();
         let rl = &plan.layers[r];
-        section(ui, "SMALLEST CROSS-SECTION (SETS SPEED)");
-        ui.label(mono(format!("Layer {} of {} · z {:.1} mm", r + 1, plan.layers.len(), rl.z_mm), 13.0));
-        ui.label(mono(format!("Print {:.0} mm · travel {:.0} mm", rl.path.print_length_mm, rl.path.travel_length_mm), 13.0));
+        section(ui, "Smallest cross-section (sets the speed)");
+        ui.label(num(format!("Layer {} of {} · z {:.1} mm", r + 1, plan.layers.len(), rl.z_mm), 13.0));
+        ui.label(num(format!("Print {:.0} mm · travel {:.0} mm", rl.path.print_length_mm, rl.path.travel_length_mm), 13.0));
 
         if let Some(l) = plan.layers.get(self.selected) {
-            section(ui, &format!("SELECTED LAYER {}", self.selected + 1));
-            ui.label(mono(format!("z {:.1} mm", l.z_mm), 13.0));
-            ui.label(mono(format!("Print {:.0} mm · travel {:.0} mm", l.path.print_length_mm, l.path.travel_length_mm), 13.0));
-            ui.label(mono(format!("Layer time {:.2} min", l.layer_time_s / 60.0), 13.0));
+            section(ui, &format!("Selected layer {}", self.selected + 1));
+            ui.label(num(format!("z {:.1} mm", l.z_mm), 13.0));
+            ui.label(num(format!("Print {:.0} mm · travel {:.0} mm", l.path.print_length_mm, l.path.travel_length_mm), 13.0));
+            ui.label(num(format!("Layer time {:.2} min", l.layer_time_s / 60.0), 13.0));
         }
 
         if let Some(w) = &self.warp {
-            section(ui, "HOLD-DOWN (BASE WARP RISK)");
+            section(ui, "Hold-down (base warp risk)");
             card(ui, |ui| {
                 let (txt, col) = match w.level {
                     WarpLevel::High => ("High", theme::ERR),
@@ -1024,7 +1054,7 @@ impl App {
                     ui.label(muted("Warp risk"));
                     ui.label(RichText::new(txt).strong().color(col));
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        ui.label(mono(format!("{}", w.tabs.len()), 22.0).strong());
+                        ui.label(num(format!("{}", w.tabs.len()), 22.0).strong());
                         ui.label(muted("tabs"));
                     });
                 });
@@ -1035,7 +1065,7 @@ impl App {
             });
         }
 
-        section(ui, "CHECKS");
+        section(ui, "Checks");
         let mut speed_ok = true;
         for w in &plan.warnings {
             match w {
@@ -1101,21 +1131,21 @@ impl App {
     }
 
     fn silo_card(&mut self, ui: &mut egui::Ui) {
-        section(ui, "MATERIAL IN SILO");
+        section(ui, "Material in the silo");
         let need = self.material_need();
         let missing = if self.plan.as_ref().and_then(|p| p.reference_layer).is_none() {
             Some("Load a model to see how much material to load.")
         } else if self.material.is_none() {
             Some("Select a material.")
         } else if self.material.as_ref().and_then(|m| m.density()).is_none() {
-            Some("Enter this material's density (left panel, 4 · Material).")
+            Some("Enter this material's density (left panel, 4  Material).")
         } else {
             None
         };
         card(ui, |ui| {
             let Some(n) = need else {
                 ui.label(muted("Load at least"));
-                ui.label(mono("--", 30.0).color(theme::MUTED));
+                ui.label(num("--", 30.0).color(theme::MUTED));
                 ui.label(muted(missing.unwrap_or("")));
                 return;
             };
@@ -1125,7 +1155,7 @@ impl App {
                     ui.label(muted("Load at least"));
                     ui.horizontal(|ui| {
                         let c = if n.fits { theme::ACCENT } else { theme::ERR };
-                        ui.label(mono(fmt_kg(n.load_mass_kg), 30.0).strong().color(c));
+                        ui.label(num(fmt_kg(n.load_mass_kg), 30.0).strong().color(c));
                         ui.label(muted("kg"));
                     });
                     ui.label(muted(format!("Part {} kg · {:.1} L printed", fmt_kg(n.printed_mass_kg), n.printed_volume_cm3 / 1000.0)));
@@ -1168,7 +1198,7 @@ impl App {
                 }
                 PlanWarning::LayersWithThinFeatures { layers } => lines.push((theme::WARN_BG, theme::WARN, format!("{} layer(s) have features thinner than the bead; those loops are left out.", layers.len()))),
                 PlanWarning::LayersWithOpenLoops { layers } => lines.push((
-                    Color32::from_rgb(0xFD, 0xE4, 0xE1),
+                    theme::ERR_BG,
                     theme::ERR,
                     format!("The model is not closed on {} layer(s). If this is a surface model, switch to Surface.", layers.len()),
                 )),
@@ -1176,9 +1206,9 @@ impl App {
             }
         }
         for (bg, fg, text) in lines {
-            egui::Frame::new().fill(bg).corner_radius(8).inner_margin(egui::Margin::symmetric(12, 8)).show(ui, |ui| {
+            egui::Frame::new().fill(bg).stroke(egui::Stroke::new(1.0, fg.gamma_multiply(0.35))).corner_radius(4).inner_margin(egui::Margin::symmetric(12, 8)).show(ui, |ui| {
                 ui.set_width(ui.available_width());
-                ui.label(RichText::new(text).size(13.0).color(fg));
+                ui.label(RichText::new(text).size(14.0).color(fg));
             });
         }
     }
@@ -1201,6 +1231,11 @@ impl App {
             ui.add_space(8.0);
             ui.checkbox(&mut self.view.show_warp, "Warp risk").on_hover_text("Colour the base layers by how likely they are to lift, and show tab positions");
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                // Leave the legend out when the viewer is too narrow for it,
+                // rather than drawing it over the view buttons.
+                if ui.available_width() < 330.0 {
+                    return;
+                }
                 legend(ui, theme::LAYER, false, "Other layers");
                 legend(ui, theme::TRAVEL, true, "Travel (no print)");
                 legend(ui, theme::ACCENT, false, &format!("Layer {}", self.selected + 1));
@@ -1233,7 +1268,7 @@ impl App {
                 let base_fit = p.fit_sheet_only();
                 match &fit {
                     Ok(f) => {
-                        ui.label(mono(format!("Current line:  extruder = {:.5} × flow {:+.3}   (R² {:.4}, {} points used)", f.slope, f.intercept, f.r_squared, p.points.iter().filter(|q| p.weight(q) > 0.0).count()), 13.0));
+                        ui.label(num(format!("Current line:  extruder = {:.5} × flow {:+.3}   (R² {:.4}, {} points used)", f.slope, f.intercept, f.r_squared, p.points.iter().filter(|q| p.weight(q) > 0.0).count()), 13.0));
                     }
                     Err(e) => {
                         ui.label(RichText::new(format!("No line yet: {e}")).color(theme::ERR));
@@ -1241,7 +1276,7 @@ impl App {
                 }
                 if let Ok(b) = &base_fit {
                     let label = if m.based_on.is_some() { format!("{} data only:", m.based_on.clone().unwrap_or_default()) } else { "Measured rows only:".into() };
-                    ui.label(mono(format!("{label} extruder = {:.5} × flow {:+.3}", b.slope, b.intercept), 13.0).color(theme::MUTED));
+                    ui.label(num(format!("{label} extruder = {:.5} × flow {:+.3}", b.slope, b.intercept), 13.0).color(theme::MUTED));
                 }
                 if let Some(b) = &m.based_on {
                     let msg = if p.uses_inherited() {
@@ -1350,11 +1385,11 @@ impl App {
                                 PointSource::Field => ("Print", theme::TRAVEL),
                             };
                             ui.label(RichText::new(src).color(c));
-                            ui.label(mono(fmt_num(q.print_speed_mm_s), 13.0));
-                            ui.label(mono(fmt_num(q.bead_width_mm), 13.0));
-                            ui.label(mono(fmt_num(q.bead_height_mm), 13.0));
-                            ui.label(mono(format!("{:.0}", q.flow_mm3_s), 13.0));
-                            ui.label(mono(format!("{:.3}", q.extruder_speed), 13.0));
+                            ui.label(num(fmt_num(q.print_speed_mm_s), 13.0));
+                            ui.label(num(fmt_num(q.bead_width_mm), 13.0));
+                            ui.label(num(fmt_num(q.bead_height_mm), 13.0));
+                            ui.label(num(format!("{:.0}", q.flow_mm3_s), 13.0));
+                            ui.label(num(format!("{:.3}", q.extruder_speed), 13.0));
                             ui.label(RichText::new(&q.date).size(12.5));
                             ui.label(RichText::new(&q.note).size(12.5));
                             if ui.small_button("Remove").clicked() {
@@ -1502,23 +1537,23 @@ impl eframe::App for App {
         self.handle_input(&ctx);
 
         egui::Panel::top("header")
-            .frame(egui::Frame::new().fill(theme::PANEL).inner_margin(egui::Margin::symmetric(16, 10)).stroke(egui::Stroke::new(1.0, theme::BORDER)))
+            .frame(egui::Frame::new().fill(theme::BG).inner_margin(egui::Margin::symmetric(20, 10)).stroke(egui::Stroke::new(1.0, theme::BORDER)))
             .show(ui, |ui| self.header(ui));
 
-        egui::Panel::left("inputs")
-            .exact_size(320.0)
-            .resizable(false)
-            .frame(egui::Frame::new().fill(theme::PANEL).inner_margin(egui::Margin::symmetric(16, 12)).stroke(egui::Stroke::new(1.0, theme::BORDER)))
-            .show(ui, |ui| {
-                egui::ScrollArea::vertical().show(ui, |ui| {
-                    ui.set_width(ui.available_width());
-                    self.inputs(ui)
-                });
-            });
+        let left = egui::Panel::left("inputs")
+            .resizable(true)
+            .default_size(340.0)
+            .size_range(280.0..=620.0)
+            .frame(egui::Frame::new().fill(theme::PANEL).inner_margin(egui::Margin::symmetric(18, 14)).stroke(egui::Stroke::new(1.0, theme::BORDER)))
+            .show(ui, |ui| panel_scroll(ui, "inputs_scroll", |ui| self.inputs(ui)));
+        if std::env::var_os("MANTIS_DEBUG_LAYOUT").is_some() {
+            eprintln!("left panel width {:.2}", left.response.rect.width());
+        }
 
         egui::Panel::right("results")
-            .exact_size(340.0)
-            .resizable(false)
+            .resizable(true)
+            .default_size(350.0)
+            .size_range(300.0..=620.0)
             .frame(egui::Frame::new().fill(theme::PANEL).inner_margin(egui::Margin::symmetric(16, 12)).stroke(egui::Stroke::new(1.0, theme::BORDER)))
             .show(ui, |ui| {
                 // Material-in-silo card pinned to the bottom-right corner.
@@ -1527,10 +1562,7 @@ impl eframe::App for App {
                     .show_separator_line(false)
                     .frame(egui::Frame::new().inner_margin(egui::Margin { left: 0, right: 0, top: 8, bottom: 0 }))
                     .show(ui, |ui| self.silo_card(ui));
-                egui::ScrollArea::vertical().show(ui, |ui| {
-                    ui.set_width(ui.available_width());
-                    self.results(ui)
-                });
+                panel_scroll(ui, "results_scroll", |ui| self.results(ui));
             });
 
         egui::CentralPanel::default()
@@ -1540,7 +1572,9 @@ impl eframe::App for App {
                 ui.add_space(4.0);
                 // Reserve room for the warning strip under the viewer.
                 let n_warn = self.plan.as_ref().map(|p| p.warnings.iter().filter(|w| matches!(w, PlanWarning::LayersWithTravel { .. } | PlanWarning::LayersWithThinFeatures { .. } | PlanWarning::LayersWithOpenLoops { .. })).count()).unwrap_or(0);
-                let strip_h = n_warn as f32 * 40.0;
+                // A warning wraps to two lines when the viewer is narrow.
+                let per_line = if ui.available_width() < 980.0 { 62.0 } else { 42.0 };
+                let strip_h = n_warn as f32 * per_line;
                 let h = (ui.available_height() - strip_h).max(200.0);
                 ui.allocate_ui(egui::vec2(ui.available_width(), h), |ui| {
                     viewer::show(ui, &mut self.cam, &self.view, self.display.as_ref(), self.plan.as_ref(), self.warp.as_ref(), self.selected);
@@ -1567,9 +1601,43 @@ impl eframe::App for App {
     }
 }
 
+/// Vertical scroll area that holds its contents to exactly the panel width,
+/// with the scroll bar always shown, so the width never depends on content.
+fn panel_scroll(ui: &mut egui::Ui, id: &str, add: impl FnOnce(&mut egui::Ui)) {
+    egui::ScrollArea::vertical()
+        .id_salt(id)
+        .auto_shrink([false, false])
+        .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysVisible)
+        .show(ui, |ui| {
+            let w = ui.available_width();
+            ui.set_min_width(w);
+            ui.set_max_width(w);
+            add(ui)
+        });
+}
+
+/// A result tile inside the joined pair.
+fn tile(ui: &mut egui::Ui, add: impl FnOnce(&mut egui::Ui)) {
+    egui::Frame::new().fill(theme::PANEL2).inner_margin(egui::Margin::symmetric(14, 12)).show(ui, |ui| {
+        ui.set_width(ui.available_width());
+        ui.spacing_mut().item_spacing.y = 2.0;
+        add(ui)
+    });
+}
+
+/// Stacked bead lines in red, the app's mark.
+fn logo_mark(ui: &mut egui::Ui) {
+    let (r, _) = ui.allocate_exact_size(egui::vec2(22.0, 22.0), egui::Sense::hover());
+    let p = ui.painter();
+    let s = egui::Stroke::new(2.4, theme::ACCENT);
+    for (y, x0, x1) in [(18.0, 3.0, 19.0), (14.0, 5.0, 17.0), (10.0, 7.0, 15.0), (6.0, 9.0, 13.0)] {
+        p.line_segment([r.min + egui::vec2(x0, y), r.min + egui::vec2(x1, y)], s);
+    }
+}
+
 fn seg_button(ui: &mut egui::Ui, text: &str, selected: bool) -> egui::Response {
-    let (fill, fg) = if selected { (theme::ACCENT, Color32::WHITE) } else { (theme::PANEL2, theme::TEXT) };
-    ui.add_sized([ui.available_width(), 36.0], egui::Button::new(RichText::new(text).strong().color(fg)).fill(fill))
+    let (fill, fg, stroke) = if selected { (theme::CONTROL, theme::TEXT, theme::CONTROL) } else { (theme::PANEL2, theme::MUTED, theme::BORDER) };
+    ui.add_sized([ui.available_width(), 36.0], egui::Button::new(RichText::new(text).color(fg)).fill(fill).stroke(egui::Stroke::new(1.0, stroke)))
 }
 
 fn legend(ui: &mut egui::Ui, color: Color32, dashed: bool, text: &str) {
@@ -1589,9 +1657,10 @@ fn fmt_num(v: f64) -> String {
     s.trim_end_matches('0').trim_end_matches('.').to_string()
 }
 
-/// "Remove model" button: red outline so it is easy to find.
+/// "Remove model" button: a quiet grey outline (red is the main colour in
+/// this theme, so it is not used for removing).
 fn remove_button(ui: &mut egui::Ui) -> egui::Response {
-    ui.add(egui::Button::new(RichText::new("Remove model").color(theme::ERR)).stroke(egui::Stroke::new(1.0, theme::ERR)))
+    ui.add(egui::Button::new(RichText::new("Remove model").size(13.5).color(Color32::from_rgb(0xC9, 0xC9, 0xCD))).fill(Color32::TRANSPARENT).stroke(egui::Stroke::new(1.0, theme::CONTROL)))
         .on_hover_text("Clear the imported part and its results")
 }
 
@@ -1633,7 +1702,7 @@ fn silo_gauge(ui: &mut egui::Ui, frac: f32, fits: bool) {
         acc += slice(i);
         level = b - (i as f32 + 1.0) * dy;
     }
-    let fill = if fits { Color32::from_rgb(0xB9, 0xCF, 0xEE) } else { Color32::from_rgb(0xF4, 0xC4, 0xBE) };
+    let fill = if fits { theme::ACCENT.gamma_multiply(0.35) } else { theme::ERR.gamma_multiply(0.35) };
     // Filled region as a polygon from the outlet up to `level`.
     let mut pts = Vec::new();
     let steps = 24;
