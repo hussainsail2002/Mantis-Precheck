@@ -6,10 +6,10 @@
 
 **Print speed and extruder speed for large-format robotic 3D printing, straight from the CAD model.**
 
-[![Download](https://img.shields.io/badge/Download-Windows%20installer-1F5FBF?style=for-the-badge&logo=windows&logoColor=white)](https://github.com/hussainsail2002/Mantis-Precheck/releases/latest)
+[![Download](https://img.shields.io/badge/Download-Windows%20installer-C81E28?style=for-the-badge&logo=windows&logoColor=white)](https://github.com/hussainsail2002/Mantis-Precheck/releases/latest)
 
 [![CI](https://github.com/hussainsail2002/Mantis-Precheck/actions/workflows/ci.yml/badge.svg)](https://github.com/hussainsail2002/Mantis-Precheck/actions/workflows/ci.yml)
-[![Release](https://img.shields.io/github/v/release/hussainsail2002/Mantis-Precheck?include_prereleases&label=release&color=1F5FBF)](https://github.com/hussainsail2002/Mantis-Precheck/releases)
+[![Release](https://img.shields.io/github/v/release/hussainsail2002/Mantis-Precheck?include_prereleases&label=release&color=C81E28)](https://github.com/hussainsail2002/Mantis-Precheck/releases)
 ![Platform](https://img.shields.io/badge/platform-Windows%2010%20%7C%2011-0078D6?logo=windows)
 ![Rust](https://img.shields.io/badge/built%20with-Rust-B7410E?logo=rust)
 ![Licence](https://img.shields.io/badge/licence-proprietary-55626E)

@@ -1625,13 +1625,14 @@ fn tile(ui: &mut egui::Ui, add: impl FnOnce(&mut egui::Ui)) {
     });
 }
 
-/// Stacked bead lines in red, the app's mark.
+/// The app's mark, as in the icon: a nozzle dot over stacked red beads.
 fn logo_mark(ui: &mut egui::Ui) {
     let (r, _) = ui.allocate_exact_size(egui::vec2(22.0, 22.0), egui::Sense::hover());
     let p = ui.painter();
-    let s = egui::Stroke::new(2.4, theme::ACCENT);
-    for (y, x0, x1) in [(18.0, 3.0, 19.0), (14.0, 5.0, 17.0), (10.0, 7.0, 15.0), (6.0, 9.0, 13.0)] {
-        p.line_segment([r.min + egui::vec2(x0, y), r.min + egui::vec2(x1, y)], s);
+    p.circle_filled(r.min + egui::vec2(11.0, 2.5), 2.2, theme::ACCENT_HI);
+    let s = egui::Stroke::new(2.2, theme::ACCENT);
+    for (y, half) in [(7.5, 3.5), (12.0, 5.5), (16.5, 7.5), (21.0, 9.5)] {
+        p.line_segment([r.min + egui::vec2(11.0 - half, y), r.min + egui::vec2(11.0 + half, y)], s);
     }
 }
 
