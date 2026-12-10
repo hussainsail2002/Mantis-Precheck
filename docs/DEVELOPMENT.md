@@ -23,9 +23,11 @@ On Linux the app needs the usual X11/Wayland and OpenGL libraries (Mesa).
 | `step.rs` | STEP import (truck CAD kernel), tessellation |
 | `slicer.rs` | Plane cut, loop joining, perimeter, holes, winding |
 | `toolpath.rs` | Solid/surface bead placement, offset, loop order, travel moves |
-| `speeds.rs` | Settings, one print speed from the smallest layer, warnings |
+| `speeds.rs` | Settings, one print speed from the smallest layer, warnings, `with_manual_speed` for a speed the user types in |
 | `extruder.rs` | Calibration data, weighted line fit, print results |
-| `materials.rs` | Material library: one CSV per material, PPGF built in (`data/PPGF.csv`) |
+| `materials.rs` | Material library: one CSV per material (extruder rows, density, bulk density), PPGF built in (`data/PPGF.csv`) |
+| `silo.rs` | Silo shape (inverted cone + cylinder), printed volume to mass, material to load |
+| `warp.rs` | Base warp risk per first-layer point, base layers coloured for the viewer, tab positions |
 
 `crates/mantis-app` (egui desktop app):
 
@@ -36,8 +38,47 @@ On Linux the app needs the usual X11/Wayland and OpenGL libraries (Mesa).
 | `viewer.rs` | 3D view (orthographic, painter-based) |
 | `worker.rs` | Background thread for loading and slicing |
 | `persist.rs` | Settings file and default folders |
-| `theme.rs` | Colours and widget styling |
+| `theme.rs` | Night shift theme: colours, bundled Barlow fonts (`assets/fonts`), widget styling |
 | `build.rs` | Embeds icon and version details in the Windows .exe |
+
+## Silo dimensions (machine setting, hidden from users)
+
+The material-in-silo number uses the silo shape in `silo.json`, in the app's
+config folder: `%APPDATA%\Vitruvian\MantisPreCheck\config\silo.json` on
+Windows (`~/.config/mantisprecheck/silo.json` on Linux). The app writes the
+default file the first time it starts. Edit it with the app closed. All
+lengths in mm, measured inside the silo:
+
+```json
+{
+  "cylinder_diameter_mm": 614.47,
+  "cylinder_height_mm": 990.6,
+  "cone_height_mm": 355.6,
+  "outlet_diameter_mm": 242.55,
+  "reserve_height_mm": 0.0,
+  "safety_margin_pct": 10.0,
+  "purge_kg": 0.0
+}
+```
+
+| Key | Meaning |
+|---|---|
+| `cylinder_diameter_mm` | Inside diameter of the straight section (= top of the cone) |
+| `cylinder_height_mm` | Height of the straight section |
+| `cone_height_mm` | Height of the cone, from the outlet up to the straight section |
+| `outlet_diameter_mm` | Outlet diameter at the bottom of the cone (0 = point) |
+| `reserve_height_mm` | Material below this level (from the outlet) is never counted as usable, so the feeder never runs dry |
+| `safety_margin_pct` | Extra on top of the part mass |
+| `purge_kg` | Fixed allowance for purging and start-up |
+
+Keys left out keep their default. If the file cannot be read, the app uses
+the defaults and shows the error at the top right. The defaults are the
+Vitruvian silo measured (outside) on 2026-12-01. It feeds down to the outlet, so the reserve is 0, and the load is the part mass plus 10 %: 53 in tall overall, 39 in cylinder on
+a 14 in cone, 76 in circumference at the cone-to-cylinder joint and 30 in at
+the outlet (diameter = circumference / π). About 348 L, or 195 kg at a bulk
+density of 0.56 g/cm³. The same values are the
+`Default` for `Silo` in `crates/mantis-core/src/silo.rs`, which new installs
+get: change them there to ship the real silo to everyone.
 
 ## Screenshots for the docs
 

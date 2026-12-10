@@ -6,10 +6,10 @@
 
 **Print speed and extruder speed for large-format robotic 3D printing, straight from the CAD model.**
 
-[![Download](https://img.shields.io/badge/Download-Windows%20installer-1F5FBF?style=for-the-badge&logo=windows&logoColor=white)](https://github.com/hussainsail2002/Mantis-Precheck/releases/latest)
+[![Download](https://img.shields.io/badge/Download-Windows%20installer-C81E28?style=for-the-badge&logo=windows&logoColor=white)](https://github.com/hussainsail2002/Mantis-Precheck/releases/latest)
 
 [![CI](https://github.com/hussainsail2002/Mantis-Precheck/actions/workflows/ci.yml/badge.svg)](https://github.com/hussainsail2002/Mantis-Precheck/actions/workflows/ci.yml)
-[![Release](https://img.shields.io/github/v/release/hussainsail2002/Mantis-Precheck?include_prereleases&label=release&color=1F5FBF)](https://github.com/hussainsail2002/Mantis-Precheck/releases)
+[![Release](https://img.shields.io/github/v/release/hussainsail2002/Mantis-Precheck?include_prereleases&label=release&color=C81E28)](https://github.com/hussainsail2002/Mantis-Precheck/releases)
 ![Platform](https://img.shields.io/badge/platform-Windows%2010%20%7C%2011-0078D6?logo=windows)
 ![Rust](https://img.shields.io/badge/built%20with-Rust-B7410E?logo=rust)
 ![Licence](https://img.shields.io/badge/licence-proprietary-55626E)
@@ -33,6 +33,9 @@ two numbers to set on the KUKA cell: the **print speed** and the **extruder spee
 | ↔️ **Travel moves** | Holes and separate parts are joined with travel moves at 1.5× print speed, shown dashed in the 3D view. |
 | 🧪 **Materials that learn** | PPGF is built in. New materials start from existing data and switch to their own as you log what worked on real prints. |
 | 🧊 **3D view** | Orbit, pan and zoom the part, step through layers, and see the layer that sets the speed. |
+| ✏️ **Your own print speed** | Type in a speed you trust; extruder speed, layer times and total time follow it. |
+| 📌 **Warp risk and tabs** | Colours the base layers by how likely they are to lift and shows where to screw hold-down tabs. |
+| ⚖️ **Material in the silo** | Works out the part mass from the toolpath and the material density, and shows how much to load in the silo so the print does not run out. |
 | ✅ **Checks** | Warns about machine speed limits, flow outside the material data, features thinner than the bead and gaps in the model. |
 
 ## How it works
@@ -56,6 +59,8 @@ flowchart LR
 print speed    = (print length + travel length / 1.5) / target layer time      (smallest layer)
 flow (mm³/s)   = print speed × bead width × bead height
 extruder speed = slope × flow + intercept                                        (selected material)
+part mass      = print path × bead width × bead height × density
+load in silo   = part mass × 1.10                                                (10 % margin)
 ```
 
 ## Screenshots
@@ -108,7 +113,7 @@ on GitHub and creates a draft release automatically.
 
 | Path | What it is |
 |---|---|
-| [`crates/mantis-core`](crates/mantis-core) | Geometry, STEP/STL import, slicing, toolpaths, speeds, extruder model, material library. No GUI. |
+| [`crates/mantis-core`](crates/mantis-core) | Geometry, STEP/STL import, slicing, toolpaths, speeds, extruder model, material library, silo model, warp risk. No GUI. |
 | [`crates/mantis-app`](crates/mantis-app) | The desktop app (egui): panels, 3D view, calibration window. |
 | [`installer/`](installer) | Windows installer script (NSIS). |
 | [`docs/`](docs) | [User guide](docs/USER_GUIDE.md), [development notes](docs/DEVELOPMENT.md), screenshots. |
@@ -120,6 +125,9 @@ on GitHub and creates a draft release automatically.
 - [x] One print speed from the smallest cross-section
 - [x] Material library with learning from print results
 - [x] Windows installer
+- [x] Material needed in the silo
+- [x] Editable print speed
+- [x] Base warp risk and hold-down tab positions
 - [ ] Cooling check
 - [ ] Code-signed installer
 

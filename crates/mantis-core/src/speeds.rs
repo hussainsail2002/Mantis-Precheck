@@ -93,6 +93,13 @@ pub enum PlanWarning {
     /// Solid model has gaps (not watertight) on these layers.
     LayersWithOpenLoops { layers: Vec<usize> },
     NothingToPrint,
+    /// The user set the print speed; `auto_mm_s` is what the app would use.
+    ManualSpeed { auto_mm_s: f64 },
+    /// The manual speed is outside the machine limits.
+    ManualSpeedOutsideLimits { min_mm_s: f64, max_mm_s: f64 },
+    /// At the manual speed the smallest layer is quicker than the target
+    /// layer time (less time to cool before the next layer).
+    LayerFasterThanTarget { layer: usize, layer_time_s: f64 },
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -113,6 +120,65 @@ pub struct PrintPlan {
     pub total_print_path_m: f64,
     pub total_travel_path_m: f64,
     pub warnings: Vec<PlanWarning>,
+}
+
+impl PrintPlan {
+    /// Volume of material laid down: print path × bead width × bead height,
+    /// mm³. Travel moves do not extrude.
+    pub fn printed_volume_mm3(&self) -> f64 {
+        self.total_print_path_m * 1000.0 * self.settings.bead_width_mm * self.settings.bead_height_mm
+    }
+
+    /// The same plan at a print speed the user chose. Layer times, total
+    /// time, travel speed and flow follow the new speed; the paths do not
+    /// change, so no re-slicing is needed. Machine limits are not applied to
+    /// a manual speed; going outside them gives a warning instead.
+    pub fn with_manual_speed(&self, speed_mm_s: f64) -> PrintPlan {
+        let s = &self.settings;
+        let v = speed_mm_s.max(0.01);
+        let mut p = self.clone();
+        let auto = if self.warnings.iter().any(|w| matches!(w, PlanWarning::ManualSpeed { .. })) {
+            // Already manual: keep the original automatic speed.
+            self.warnings.iter().find_map(|w| if let PlanWarning::ManualSpeed { auto_mm_s } = w { Some(*auto_mm_s) } else { None }).unwrap()
+        } else {
+            self.print_speed_mm_s
+        };
+        p.warnings.retain(|w| {
+            !matches!(
+                w,
+                PlanWarning::SpeedCappedAtMax { .. }
+                    | PlanWarning::SpeedRaisedToMin { .. }
+                    | PlanWarning::ManualSpeed { .. }
+                    | PlanWarning::ManualSpeedOutsideLimits { .. }
+                    | PlanWarning::LayerFasterThanTarget { .. }
+            )
+        });
+        p.warnings.insert(0, PlanWarning::ManualSpeed { auto_mm_s: auto });
+        if v > s.limits.max_speed_mm_s || v < s.limits.min_speed_mm_s {
+            p.warnings.insert(1, PlanWarning::ManualSpeedOutsideLimits { min_mm_s: s.limits.min_speed_mm_s, max_mm_s: s.limits.max_speed_mm_s });
+        }
+        for l in &mut p.layers {
+            l.layer_time_s = s.effective_length_mm(&l.path) / v;
+        }
+        let printing = || p.layers.iter().filter(|l| !l.path.is_empty());
+        p.min_layer_time_s = printing().map(|l| l.layer_time_s).fold(f64::MAX, f64::min);
+        p.max_layer_time_s = printing().map(|l| l.layer_time_s).fold(0.0, f64::max);
+        p.total_time_s = p.layers.iter().map(|l| l.layer_time_s).sum();
+        p.print_speed_mm_s = v;
+        p.travel_speed_mm_s = v * s.travel_speed_factor;
+        p.flow_mm3_s = s.flow_at(v);
+        if let Some(r) = p.reference_layer {
+            let t = p.layers[r].layer_time_s;
+            if t < s.target_layer_time_s - 1e-6 {
+                p.warnings.push(PlanWarning::LayerFasterThanTarget { layer: r, layer_time_s: t });
+            }
+        }
+        p
+    }
+
+    pub fn is_manual(&self) -> bool {
+        self.warnings.iter().any(|w| matches!(w, PlanWarning::ManualSpeed { .. }))
+    }
 }
 
 /// Heights at which each layer is sliced: the middle of each bead.

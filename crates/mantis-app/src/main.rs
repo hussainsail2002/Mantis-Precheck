@@ -1,7 +1,8 @@
 //! Mantis Pre-Check desktop app.
 //!
 //!   mantis-precheck [model.step|stl] [--material NAME] [--surface]
-//!                   [--demo] [--layer N] [--calibration] [--screenshot out.png]
+//!                   [--demo] [--layer N] [--speed mm/s] [--calibration]
+//!                   [--screenshot out.png]
 
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 
@@ -23,6 +24,7 @@ fn main() -> eframe::Result<()> {
             "--material" => opts.material = args.next(),
             "--screenshot" => opts.screenshot = args.next().map(Into::into),
             "--layer" => opts.layer = args.next().and_then(|v| v.parse().ok()),
+            "--speed" => opts.speed = args.next().and_then(|v| v.parse().ok()),
             "--view" => {
                 // --view yaw,pitch,zoom (radians, radians, factor)
                 let v: Vec<f32> = args.next().unwrap_or_default().split(',').filter_map(|x| x.trim().parse().ok()).collect();

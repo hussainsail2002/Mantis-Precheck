@@ -2,7 +2,7 @@
 //! Material data lives in the materials folder (one sheet per material).
 //! `profile` and `sheet_name` are only read, to move v0.3 data across.
 
-use mantis_core::{ExtruderProfile, PrintSettings};
+use mantis_core::{ExtruderProfile, PrintSettings, WarpSettings};
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
 
@@ -18,6 +18,9 @@ pub struct Saved {
     /// Folder holding one sheet per material.
     #[serde(default)]
     pub materials_dir: Option<PathBuf>,
+    /// Warp map and tab spacing settings.
+    #[serde(default)]
+    pub warp: Option<WarpSettings>,
 }
 
 pub fn path() -> Option<PathBuf> {
@@ -43,4 +46,10 @@ pub fn save(s: &Saved) -> Result<(), String> {
 /// Default materials folder: %APPDATA%\Vitruvian\MantisPreCheck\data\materials on Windows.
 pub fn default_materials_dir() -> Option<PathBuf> {
     directories::ProjectDirs::from("com", "Vitruvian", "MantisPreCheck").map(|d| d.data_dir().join("materials"))
+}
+
+/// Silo shape file (machine setting, edited by hand, not shown in the app):
+/// %APPDATA%\Vitruvian\MantisPreCheck\config\silo.json on Windows.
+pub fn silo_path() -> Option<PathBuf> {
+    directories::ProjectDirs::from("com", "Vitruvian", "MantisPreCheck").map(|d| d.config_dir().join("silo.json"))
 }

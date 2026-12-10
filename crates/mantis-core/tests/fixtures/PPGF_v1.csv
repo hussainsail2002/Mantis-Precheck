@@ -1,0 +1,28 @@
+Mantis material,PPGF
+Based on,
+Print result weight,3
+Drop inherited rows after own results at N flows,3
+
+print speed (mm/s),bead width (mm),bead height (mm),volumetric output (mm3/s),extruder speed,source,note,date
+6,7,2,84,2,sheet,,
+15,7,3,315,8,sheet,,
+9,7,3,189,4.727272727,sheet,,
+10,7,3,210,5.272727273,sheet,,
+12,7,3,252,6.363636364,sheet,,
+18,7,3,378,9.636363636,sheet,,
+20,7,3,420,10.72727273,sheet,,
+25,7,3,525,13.45454545,sheet,,
+30,7,3,630,16.18181818,sheet,,
+36,7,3,756,19.45454545,sheet,,
+20,7,2,280,7,sheet,,
+45,7,3,945,24.36363636,sheet,,
+60,7,3,1260,32.54545455,sheet,,
+70,7,3,1470,38,sheet,,
+80,7,3,1680,43.45454545,sheet,,
+90,7,3,1890,48.90909091,sheet,,
+100,7,3,2100,54.36363636,sheet,,
+110,7,3,2310,59.81818182,sheet,,
+120,7,3,2520,65.27272727,sheet,,
+15,7,2,210,5,sheet,,
+10,7,2,140,3.5,sheet,,
+6,7,2,84,2,sheet,,

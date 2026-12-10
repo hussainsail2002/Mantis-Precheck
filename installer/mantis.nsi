@@ -1,6 +1,6 @@
 ; Mantis Pre-Check Windows installer (NSIS 3)
 ;
-; Build:  makensis -DVERSION=1.0.0 -DEXE=path\to\mantis-precheck.exe -DOUTDIR=dist installer\mantis.nsi
+; Build:  makensis -DVERSION=2.0.0 -DEXE=path\to\mantis-precheck.exe -DOUTDIR=dist installer\mantis.nsi
 ;
 ; Installs for the current user only (no admin rights needed) into
 ; %LOCALAPPDATA%\Programs\Mantis Pre-Check. Material data in %APPDATA% is
@@ -11,7 +11,7 @@ Unicode true
 !include "FileFunc.nsh"
 
 !ifndef VERSION
-  !define VERSION "1.0.0"
+  !define VERSION "2.0.0"
 !endif
 !ifndef EXE
   !define EXE "..\target\release\mantis-precheck.exe"
@@ -68,6 +68,7 @@ Section "${APPNAME} (required)" SecMain
   File "/oname=${EXENAME}" "${EXE}"
   File "/oname=User Guide.html" "..\docs\USER_GUIDE.html"
   File "/oname=LICENSE.txt" "..\LICENSE"
+  File "/oname=Fonts-OFL.txt" "..\assets\fonts\OFL.txt"
   SetOutPath "$INSTDIR\sample_parts"
   File "..\crates\mantis-core\tests\fixtures\*.step"
   SetOutPath "$INSTDIR"
@@ -108,6 +109,7 @@ Section "Uninstall"
   Delete "$INSTDIR\${EXENAME}"
   Delete "$INSTDIR\User Guide.html"
   Delete "$INSTDIR\LICENSE.txt"
+  Delete "$INSTDIR\Fonts-OFL.txt"
   Delete "$INSTDIR\sample_parts\*.step"
   RMDir "$INSTDIR\sample_parts"
   Delete "$INSTDIR\Uninstall.exe"
